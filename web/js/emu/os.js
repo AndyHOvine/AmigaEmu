@@ -41,6 +41,21 @@
 // next segment's BPTR before it) and started as the Shell starts a command, or as Workbench
 // starts a tool (pr_CLI 0, a WBStartup message waiting at pr_MsgPort). Its RTS ends it, and the
 // exit check compares the machine with how the program found it (amiga.js, exitCheck).
+//
+// The disk: the files are the program's drive, a floppy (DF0:). A dos function that reads or
+// writes one switches its motor on (CIA-B's PRB bit 7 low, as trackdisk.device leaves it), and
+// the system stops it 2 seconds after the last, from its own frame interrupt (the ROM's level 3
+// handler, with multitasking on): as on a real Amiga, a program that takes the machine back
+// straight after a call leaves the motor running until it gives the system time. Only names
+// with no device or DF0: to DF3: start it (RAM:, DH0: and the like aren't floppies).
+//
+// strictDos (off unless set: m.os.strictDos = true, kept through resets) stops the run when a
+// dos function that needs the system (Open, Close, Read, Write, Seek, DeleteFile, Lock, UnLock,
+// Delay) is called while the program has it stopped: in the supervisor's mode, with interrupts
+// held off (the SR's level, Disable), multitasking stopped (Forbid), the level 1-6 vectors not
+// the system's, its interrupts (INTENA) or its DMA for the disk and blitter off, or the blitter
+// owned on Kickstart 1.3 (whose trackdisk.device decodes with it). On a real Kickstart such a
+// call hangs or crashes; AmigaEmu's own dos.library would answer it.
 
 import { FONT8 } from './font.js';
 
@@ -73,12 +88,20 @@ const NAMES = {
 
 const NEEDS = { exec: { 106: 37, 107: 37, 108: 37, 114: 36, 115: 36 } };
 
+// dos.library's functions that need the system running (strictDos)
+const DOS_SYSTEM = new Set(['Open', 'Close', 'Read', 'Write', 'Seek', 'DeleteFile', 'Lock', 'UnLock', 'Delay']);
+// the frames the floppy's motor runs on after the last access (2 seconds)
+const MOTOR_FRAMES = 100;
+// a name on the floppy: no device, or DF0: to DF3:
+const onFloppy = (raw) => !/^[^:/]*:/.test(raw) || /^DF[0-3]:/i.test(raw);
+
 // the system copper list's colour: Workbench 1.3's blue
 const WB_BLUE = 0x05a;
 
 export class NoKickstart {
   constructor(m) {
     this.m = m;
+    this.strictDos = false;
     this.rom = this.buildRom();
     this.state();
   }
@@ -94,6 +117,7 @@ export class NoKickstart {
     this.wbMsg = 0;
     this.wbReplied = false;
     this.vblanks = 0;
+    this.motorOff = 0; // the frame the floppy's motor stops at (0: not running)
   }
 
   // ---------------------------------------------------------------- the ROM
@@ -599,7 +623,14 @@ export class NoKickstart {
         break;
       }
       case 3:
-        if (req & 0x20) this.vblanks++;
+        if (req & 0x20) {
+          this.vblanks++;
+          // the motor stopped once its time is up, the system's tasks running (no Forbid)
+          if (this.motorOff && m.agnus.frame >= this.motorOff && (this.rb(this.libs.exec + 295) & 0x80)) {
+            this.motorOff = 0;
+            m.ciaB.prb |= 0x80;
+          }
+        }
         m.customWriteNow(0x09c, req & 0x70);
         break;
       case 4: m.customWriteNow(0x09c, req & 0x780); break;
@@ -617,8 +648,43 @@ export class NoKickstart {
       this.m.fail(need ? `${what} needs version ${need}; this is ${this.version}` : `${what} isn't one AmigaEmu does`, this.rl(this.m.cpu.a[7] >>> 0));
       return 'jump';
     }
+    if (lib === 'dos' && this.strictDos && DOS_SYSTEM.has(name)) {
+      const why = this.systemStopped();
+      if (why) {
+        this.m.fail(`dos.library ${name} called with the system stopped: ${why}`, this.rl(this.m.cpu.a[7] >>> 0));
+        return 'jump';
+      }
+    }
     const r = this[`${lib}_${name}`](this.m.cpu);
     return r === 'jump' ? 'jump' : 'next';
+  }
+
+  // (strictDos) what a dos call needs of the system that isn't there, or null
+  systemStopped() {
+    const m = this.m, a = m.agnus, cpu = m.cpu, was = this.snapshot;
+    const exec = this.libs.exec;
+    const d = [];
+    const h = (v) => '$' + (v >>> 0).toString(16).toUpperCase().padStart(4, '0');
+    if (cpu.s) d.push("in the supervisor's mode");
+    if ((cpu.sr >> 8) & 7) d.push(`interrupts held off (SR level ${(cpu.sr >> 8) & 7})`);
+    if (!(this.rb(exec + 294) & 0x80)) d.push('interrupts disabled (Disable)');
+    if (!(this.rb(exec + 295) & 0x80)) d.push('multitasking stopped (Forbid)');
+    if (was) {
+      for (let n = 1; n <= 6; n++) if (this.rl((cpu.vbr + (24 + n) * 4) >>> 0) !== was.vectors[n - 1]) d.push(`the level ${n} vector not the system's`);
+      const ints = was.intena & ~a.intena & 0x7fff;
+      if (ints) d.push(`the system's interrupts off (INTENA ${h(ints)})`);
+      const dma = was.dmacon & ~a.dmacon & 0x0250;
+      if (dma) d.push(`the system's DMA for the disk and blitter off (DMACON ${h(dma)})`);
+    }
+    if (this.blitterOwned && this.version < 36) d.push("the blitter owned (Kickstart 1.3's disk routines need it)");
+    return d.length ? d.join(', ') : null;
+  }
+
+  // a read or write of the floppy: its motor on, and stopped 2 seconds after the last
+  disk(f) {
+    if (!f || f.console || f.nil || !f.floppy) return;
+    this.m.ciaB.prb &= ~0x80;
+    this.motorOff = this.m.agnus.frame + MOTOR_FRAMES;
   }
 
   // a function that waits: true when done; else the CPU comes back to it (the time skipped on)
@@ -812,16 +878,18 @@ export class NoKickstart {
     if (/^NIL:/i.test(raw)) { cpu.d[0] = this.newHandle({ name: 'NIL:', nil: true }); return; }
     const n = this.fileName(raw);
     const files = this.m.files;
+    const floppy = onFloppy(raw);
+    this.disk({ floppy });
     let data = files.get(n);
     if (mode === 1006 || (mode === 1004 && !data)) {
       data = new Uint8Array(0);
       files.set(n, data);
       if (this.m.onFileWrite) this.m.onFileWrite(n);
-      cpu.d[0] = this.newHandle({ name: n, data: new Uint8Array(1024), size: 0, pos: 0, write: true, dirty: true });
+      cpu.d[0] = this.newHandle({ name: n, data: new Uint8Array(1024), size: 0, pos: 0, write: true, dirty: true, floppy });
       return;
     }
     if (!data) { this.setErr(ERR.OBJECT_NOT_FOUND); cpu.d[0] = 0; return; }
-    cpu.d[0] = this.newHandle({ name: n, data: data.slice(), size: data.length, pos: 0, write: mode === 1004, dirty: false });
+    cpu.d[0] = this.newHandle({ name: n, data: data.slice(), size: data.length, pos: 0, write: mode === 1004, dirty: false, floppy });
   }
 
   dos_Close(cpu) {
@@ -829,6 +897,7 @@ export class NoKickstart {
     const f = this.handles.get(b);
     cpu.d[0] = -1;
     if (!f || b === this.console || b === this.consoleIn) return;
+    this.disk(f);
     this.commit(f);
     this.handles.delete(b);
     this.freeMem(b << 2, 48);
@@ -839,6 +908,7 @@ export class NoKickstart {
     const buf = cpu.d[2] >>> 0, len = cpu.d[3] | 0;
     if (!f) { cpu.d[0] = -1; return; }
     if (f.console || f.nil) { cpu.d[0] = 0; return; }
+    this.disk(f);
     const n = Math.max(0, Math.min(len, f.size - f.pos));
     this.m.writeBytes(buf, f.data.subarray(f.pos, f.pos + n));
     f.pos += n;
@@ -858,6 +928,7 @@ export class NoKickstart {
       return;
     }
     if (!f.write) { this.setErr(ERR.OBJECT_IN_USE); cpu.d[0] = -1; return; }
+    this.disk(f);
     if (f.pos + len > f.data.length) {
       const bigger = new Uint8Array(Math.max(f.data.length * 2, f.pos + len));
       bigger.set(f.data.subarray(0, f.size));
@@ -884,7 +955,9 @@ export class NoKickstart {
   }
 
   dos_DeleteFile(cpu) {
-    const n = this.fileName(this.str(cpu.d[1] >>> 0));
+    const raw = this.str(cpu.d[1] >>> 0);
+    const n = this.fileName(raw);
+    this.disk({ floppy: onFloppy(raw) });
     if (!this.m.files.has(n)) { this.setErr(ERR.OBJECT_NOT_FOUND); cpu.d[0] = 0; return; }
     this.m.files.delete(n);
     if (this.m.onFileWrite) this.m.onFileWrite(n);
@@ -892,7 +965,9 @@ export class NoKickstart {
   }
 
   dos_Lock(cpu) {
-    const n = this.fileName(this.str(cpu.d[1] >>> 0));
+    const raw = this.str(cpu.d[1] >>> 0);
+    const n = this.fileName(raw);
+    this.disk({ floppy: onFloppy(raw) });
     const files = this.m.files;
     const there = n === '' || files.has(n) || [...files.keys()].some((k) => k.startsWith(n + '/'));
     if (!there) { this.setErr(ERR.OBJECT_NOT_FOUND); cpu.d[0] = 0; return; }
@@ -921,7 +996,7 @@ export class NoKickstart {
     return {
       program: this.program, snapshot: this.snapshot, handles: [...this.handles].map(([k, f]) => [k, { ...f, data: f.data ? f.data.slice() : null }]),
       locks: [...this.locks], ioErr: this.ioErr, wait: this.wait, blitterOwned: this.blitterOwned, wbMsg: this.wbMsg, wbReplied: this.wbReplied,
-      vblanks: this.vblanks, mem: this.mem.map((p) => ({ ...p, free: p.free.map((b) => ({ ...b })) })), sysTop: this.sysTop, libs: { ...this.libs },
+      vblanks: this.vblanks, motorOff: this.motorOff, mem: this.mem.map((p) => ({ ...p, free: p.free.map((b) => ({ ...b })) })), sysTop: this.sysTop, libs: { ...this.libs },
       ssp: this.ssp, copinit: this.copinit, nullList: this.nullList, view: this.view, process: this.process, console: this.console, consoleIn: this.consoleIn,
     };
   }

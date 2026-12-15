@@ -381,6 +381,19 @@ newer than the model's), and 0 for a newer version or any other library.
 - **WaitTOF** returns at the next frame's start, even with interrupts off (a real one would
   wait for ever); **Delay** waits its ticks of 1/50 s; **WaitPort** waits for a message (only
   the WBStartup message ever comes); **WaitBlit** waits for the blitter to finish.
+- **The floppy's motor**: the files are the program's floppy (names with no device, or DF0: to
+  DF3:; RAM:, DH0: and the like aren't). Open, Read, Write, Close, Lock and DeleteFile on it
+  switch the motor on (CIA-B's PRB bit 7 low), and the system's frame interrupt switches it
+  off 2 seconds after the last, while multitasking runs. A program that takes the machine back
+  straight after a call leaves it running, as on a real Amiga.
+- **strictDos** (`m.os.strictDos = true`; off unless set, kept through resets): a dos.library
+  call that needs the system (Open, Close, Read, Write, Seek, DeleteFile, Lock, UnLock, Delay)
+  made while the program has it stopped stops the run, saying why: the supervisor's mode, the
+  SR's level or Disable holding interrupts off, Forbid, a level 1-6 vector not the system's,
+  the system's INTENA or its DMA for the disk and blitter off, or (Kickstart 1.3) the blitter
+  owned. A real Kickstart hangs or crashes on such a call; AmigaEmu's own dos.library would
+  otherwise answer it. Hewco BASIC's files library hands the system back for each call and is
+  tested with it on.
 - **The interrupts** at $64-$7C go to the ROM's handlers: level 3 counts the vertical blanks
   and clears what was asked; level 2 reads CIA-A's ICR and answers the keyboard's handshake;
   level 6 reads CIA-B's. The other vectors go to a handler that stops the run with the

@@ -652,6 +652,76 @@ buf:	ds.b	20
   check('dos: Lock, UnLock, DeleteFile', !t.m.files.has('IN.TXT') && written.includes('IN.TXT'));
 }
 
+// ---------------------------------------------------------------- the floppy's motor, strictDos
+// A Lock on the floppy starts its motor (CIA-B's PRB bit 7 low); the system stops it 2 seconds
+// later from its frame interrupt, but only while multitasking runs: under Forbid it runs on.
+// With strictDos, a dos call made in the supervisor's mode stops the run, naming why.
+const motorProg = (forbid) => `
+	segment code
+	move.l	4.w,a6
+	lea	dosname(pc),a1
+	moveq	#0,d0
+	jsr	-552(a6)
+	move.l	d0,a5
+	exg	a5,a6
+	move.l	#fname,d1
+	moveq	#-2,d2
+	jsr	-84(a6)			; Lock (the floppy)
+	move.l	d0,d1
+	jsr	-90(a6)			; UnLock
+	move.b	$bfd100,on
+	exg	a5,a6
+	${forbid ? 'jsr	-132(a6)		; Forbid' : ''}
+	exg	a5,a6
+	move.l	#150,d1
+	jsr	-198(a6)		; Delay 3 seconds
+	move.b	$bfd100,off
+	exg	a5,a6
+	${forbid ? 'jsr	-138(a6)		; Permit' : ''}
+	move.l	a5,a1
+	jsr	-414(a6)		; CloseLibrary
+	moveq	#0,d0
+	rts
+dosname: dc.b	'dos.library',0
+fname:	dc.b	'game.dat',0
+	even
+	segment bss
+on:	ds.b	1
+off:	ds.b	1
+`;
+{
+  const t = await start(motorProg(false));
+  t.run(200);
+  check('motor: on after a Lock on the floppy, off 2 seconds later', t.m.exited && !(t.m.peek(t.at('on')) & 0x80) && (t.m.peek(t.at('off')) & 0x80) && t.m.exitCheck === null, `${hex(t.m.peek(t.at('on')), 2)} ${hex(t.m.peek(t.at('off')), 2)} ${t.m.exitCheck} ${t.m.error}`);
+  const f = await start(motorProg(true));
+  f.run(200);
+  check('motor: runs on while multitasking is stopped (Forbid)', f.m.exited && !(f.m.peek(f.at('off')) & 0x80), `${hex(f.m.peek(f.at('off')), 2)} ${f.m.error}`);
+  const s = await start(motorProg(true));
+  s.m.os.strictDos = true;
+  s.run(200);
+  check('strictDos: Delay under Forbid stops the run, naming it', /dos\.library Delay called with the system stopped: multitasking stopped \(Forbid\)/.test(String(s.m.error)), String(s.m.error));
+  const u = await start(`
+	segment code
+	move.l	4.w,a6
+	jsr	-150(a6)		; SuperState
+	move.l	d0,d7
+	lea	dosname(pc),a1
+	moveq	#0,d0
+	jsr	-552(a6)
+	move.l	d0,a6
+	move.l	#fname,d1
+	moveq	#-2,d2
+	jsr	-84(a6)			; Lock, in the supervisor's mode
+	rts
+dosname: dc.b	'dos.library',0
+fname:	dc.b	'RAM:x',0
+	even
+`);
+  u.m.os.strictDos = true;
+  u.run(5);
+  check("strictDos: a call in the supervisor's mode stops the run", /dos\.library Lock called with the system stopped: in the supervisor's mode/.test(String(u.m.error)), String(u.m.error));
+}
+
 // ---------------------------------------------------------------- the Workbench start
 const wbProg = (reply) => `
 	segment code
