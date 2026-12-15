@@ -35,6 +35,19 @@
 // COPJMP2 from that list. Registers below $40 stop it on OCS, $40-$7E unless COPCON's CDANG is
 // set (ECS and AGA: below $80 unless CDANG; with it anything): unchecked against hardware.
 //
+// The A1200's Alice (AGA) fetches the planes by fetchAga(): 1-8 planes (BPLCON0's BPU3), lores,
+// hires or super-hires (BPLCON0 bit 6), each fetch FMODE's width (bits 1-0: 0 one word, 1 or 2
+// two, 3 four) from the pointer with its low bits not used, the pointer then on by that many
+// bytes. A unit is 8 colour clocks at 1x (lores 8 4 6 2 7 3 5 1, so 7 and 8 planes take the
+// slots OCS leaves the CPU; hires 4 2 3 1 twice; super-hires 2 1 four times), 2x lores 16
+// (the eight planes' fetches in its first 8 slots, the rest free), hires 8, super-hires 8 (4 2
+// 3 1 twice), 4x lores 32, hires 16, super-hires 8 (WinUAE's cycle diagrams as remembered). At
+// 1x a unit starts while it is no later than DDFSTOP, as OCS; with wider units the fetch goes
+// on to the end of the unit DDFSTOP is in (the units counted from the line's DDFSTRT): so lores
+// 320 at 4x is DDFSTRT $38, DDFSTOP $A0 (or anything to $B8). The modulo after a plane's last
+// fetch of the line, as OCS. Unchecked against an A1200: the slots inside the wider units, a
+// DDFSTRT that isn't on a unit's boundary, the pointer's low bits.
+//
 // The blitter has the colour clocks (odd and even) that these leave (blitter.js), before the CPU
 // unless it has kept the CPU waiting for three and BLTPRI is clear. The CPU's accesses to chip
 // RAM, slow RAM and the custom registers wait for an even slot no one else has (amiga.js). Fast
@@ -47,6 +60,21 @@ export const SHORT_LINES = 312;
 // lores and hires fetch units: the plane fetched in each of the 8 slots (0: none)
 const LORES_ORDER = [0, 4, 6, 2, 0, 3, 5, 1];
 const HIRES_ORDER = [4, 2, 3, 1, 4, 2, 3, 1];
+// AGA's fetch units: [fetch width (0 1x, 1 2x, 2 4x)][resolution (0 lores, 1 hires, 2 super-hires)]:
+// the plane in each slot (0 none), the words a fetch takes, and each plane's last slot
+const SEQ8 = [8, 4, 6, 2, 7, 3, 5, 1];
+const pad = (seq, n) => [...seq, ...new Array(n - seq.length).fill(0)];
+const unit = (seq, nw) => {
+  const last = new Int8Array(9).fill(-1);
+  seq.forEach((p, i) => { if (p) last[p] = i; });
+  return { seq, B: seq.length, nw, last };
+};
+const AGA_UNITS = [
+  [unit(SEQ8, 1), unit(HIRES_ORDER, 1), unit([2, 1, 2, 1, 2, 1, 2, 1], 1)],
+  [unit(pad(SEQ8, 16), 2), unit(SEQ8, 2), unit(HIRES_ORDER, 2)],
+  [unit(pad(SEQ8, 32), 4), unit(pad(SEQ8, 16), 4), unit(SEQ8, 4)],
+];
+const FMODE_WIDTH = [0, 1, 1, 2];
 
 // the custom registers' names (for tools and messages)
 export const REG = {
@@ -78,7 +106,7 @@ export class Agnus {
   // callbacks m.updateIpl(), m.hsync(), m.vsync(), m.customRead(reg), m.customWrite(reg, v)
   constructor(m) {
     this.m = m;
-    this.bplpt = new Int32Array(7); // 1-6
+    this.bplpt = new Int32Array(9); // 1-6 (1-8 on AGA)
     this.reset();
   }
 
@@ -105,6 +133,9 @@ export class Agnus {
     this.bplcon0 = 0;
     this.bplmod1 = 0;
     this.bplmod2 = 0;
+    this.fmode = 0; // AGA's FMODE
+    this.fetchFrom = 0; // (AGA: the line's first unit, and the unit fetching)
+    this.unit = null;
     this.bplpt.fill(0);
     this.vdiw = false; // the display window's vertical part: bit-plane DMA and Denise's picture
     this.fetching = false;
@@ -138,7 +169,8 @@ export class Agnus {
     // audio (paula.js): a channel's word in its slot ($0F, $11, $13, $15) when it has asked
     if (h >= 0x0f && h <= 0x15 && (h & 1) && this.m.paula && this.m.paula.dmaSlot((h - 0x0f) >> 1, this.cck)) used = true;
     // bit planes
-    if (this.fetching || (this.vdiw && h === this.ddfStart() && (this.dmacon & 0x300) === 0x300)) {
+    if (this.m.aga) { if (this.fetchAga(h)) used = true; }
+    else if (this.fetching || (this.vdiw && h === this.ddfStart() && (this.dmacon & 0x300) === 0x300)) {
       if (!this.fetching) { this.fetching = true; this.unitStart = h; }
       let off = h - this.unitStart;
       if (off >= 8) {
@@ -216,6 +248,55 @@ export class Agnus {
     const n = (this.bplcon0 >> 12) & 7;
     if (this.bplcon0 & 0x8000) return n > 4 ? 4 : n;
     return n > 6 ? 6 : n;
+  }
+
+  // AGA: the planes BPLCON0 asks for (BPU3 the 8th)
+  bpuAga() {
+    const n = ((this.bplcon0 >> 12) & 7) | (this.bplcon0 & 0x10 ? 8 : 0);
+    return n > 8 ? 8 : n;
+  }
+
+  // AGA: the unit for FMODE and BPLCON0 now
+  unitNow() {
+    const c = this.bplcon0;
+    return AGA_UNITS[FMODE_WIDTH[this.fmode & 3]][c & 0x40 ? 2 : c & 0x8000 ? 1 : 0];
+  }
+
+  // AGA: whether a unit starts at colour clock h (the fetch going on)
+  unitGoesOn(h, B) {
+    if (B === 8) return h <= this.ddfStop();
+    const stop = this.ddfStop() - this.fetchFrom;
+    return h - this.fetchFrom <= Math.ceil(stop / B) * B;
+  }
+
+  // AGA: the bit planes' slot h (see the top); true if a plane took it
+  fetchAga(h) {
+    const on = (this.dmacon & 0x300) === 0x300;
+    if (!this.fetching) {
+      if (!this.vdiw || h !== this.ddfStart() || !on) return false;
+      this.fetching = true;
+      this.unitStart = this.fetchFrom = h;
+      this.unit = this.unitNow();
+    }
+    let off = h - this.unitStart;
+    if (off >= this.unit.B) {
+      if (!this.unitGoesOn(h, this.unit.B)) { this.fetching = false; return false; }
+      this.unitStart = h;
+      off = 0;
+      this.unit = this.unitNow();
+    }
+    if (!on) return false;
+    const u = this.unit, plane = u.seq[off];
+    if (!plane || plane > this.bpuAga()) return false;
+    const nw = u.nw, de = this.m.denise;
+    let a = this.bplpt[plane] & ~(nw * 2 - 1);
+    for (let k = 0; k < nw; k++) de.datA[plane * 4 + k] = this.read16(a + k * 2);
+    a = (a + nw * 2) & 0x1ffffe;
+    // the plane's last fetch of the line: its modulo
+    if (off === u.last[plane] && !this.unitGoesOn(this.unitStart + u.B, u.B)) a = (a + (plane & 1 ? this.bplmod1 : this.bplmod2)) & 0x1ffffe;
+    this.bplpt[plane] = a;
+    de.loadA(plane, nw, h);
+    return true;
   }
 
   ddfStart() { const v = this.ddfstrt & 0xfc; return v < 0x18 ? 0x18 : v; }
@@ -316,7 +397,7 @@ export class Agnus {
   // ---------------------------------------------------------------- save states
   saveState() {
     const s = {};
-    for (const k of ['cck', 'hpos', 'vpos', 'frame', 'lof', 'lineStart', 'dmacon', 'intena', 'intreq', 'adkcon', 'copcon', 'cop1lc', 'cop2lc', 'diwstrt', 'diwstop', 'diwhigh', 'diwHighOn', 'ddfstrt', 'ddfstop', 'bplcon0', 'bplmod1', 'bplmod2', 'vdiw', 'fetching', 'unitStart', 'lineVdiw']) s[k] = this[k];
+    for (const k of ['cck', 'hpos', 'vpos', 'frame', 'lof', 'lineStart', 'dmacon', 'intena', 'intreq', 'adkcon', 'copcon', 'cop1lc', 'cop2lc', 'diwstrt', 'diwstop', 'diwhigh', 'diwHighOn', 'ddfstrt', 'ddfstop', 'bplcon0', 'bplmod1', 'bplmod2', 'vdiw', 'fetching', 'unitStart', 'lineVdiw', 'fmode', 'fetchFrom']) s[k] = this[k];
     s.bplpt = Array.from(this.bplpt);
     s.cop = { ...this.cop };
     return s;
@@ -325,6 +406,10 @@ export class Agnus {
   loadState(s) {
     const { bplpt, cop, ...rest } = s;
     Object.assign(this, rest);
+    this.fmode = rest.fmode || 0;
+    this.fetchFrom = rest.fetchFrom || 0;
+    this.unit = this.m.aga ? this.unitNow() : null;
+    this.bplpt.fill(0);
     this.bplpt.set(bplpt);
     this.cop = { ...cop };
   }

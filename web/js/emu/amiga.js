@@ -184,6 +184,8 @@ export class Amiga {
     w(REG.COP2LC, copinit >>> 16); w(REG.COP2LC + 2, copinit & 0xffff);
     w(REG.BPLCON0, 0x0200); w(REG.DIWSTRT, 0x2c81); w(REG.DIWSTOP, 0x2cc1); w(REG.DDFSTRT, 0x0038); w(REG.DDFSTOP, 0x00d0);
     [0x05a, 0xfff, 0x002, 0xf80].forEach((c, i) => w(REG.COLOR00 + i * 2, c));
+    // (the A1200: the AGA registers as Kickstart 3's display sets them for an OCS screen)
+    if (this.aga) { w(REG.FMODE, 0); w(REG.BPLCON3, 0x0c00); w(REG.BPLCON4, 0x0011); }
     w(REG.COPJMP1, 0);
     w(REG.DMACON, 0x8000 | DMAF.MASTER | DMAF.RASTER | DMAF.COPPER | DMAF.BLITTER | DMAF.SPRITE | DMAF.DISK);
     w(REG.INTENA, 0x8000 | INTF.INTEN | INTF.EXTER | INTF.VERTB | INTF.PORTS | INTF.SOFTINT);
@@ -347,13 +349,13 @@ export class Amiga {
     const ag = this.agnus, de = this.denise, h = ag.hpos;
     this.custom[reg >> 1] = v;
     if (reg >= 0x180 && reg < 0x1c0) { de.write(reg, v, h); return; }
-    if (reg >= 0x0e0 && reg < 0x0f8) {
+    if (reg >= 0x0e0 && reg < (this.aga ? 0x100 : 0x0f8)) {
       const p = ((reg - 0x0e0) >> 2) + 1;
       if (reg & 2) ag.bplpt[p] = (ag.bplpt[p] & 0x1f0000) | (v & 0xfffe);
       else ag.bplpt[p] = ((v & 0x1f) << 16) | (ag.bplpt[p] & 0xffff);
       return;
     }
-    if (reg >= 0x110 && reg < 0x11c) { de.bpldat(((reg - 0x110) >> 1) + 1, v, h); return; }
+    if (reg >= 0x110 && reg < (this.aga ? 0x120 : 0x11c)) { de.bpldat(((reg - 0x110) >> 1) + 1, v, h); return; }
     if (reg >= 0x120 && reg < 0x180) { if (reg < 0x140) this.sprites.writePt(reg, v); else this.sprites.write(reg, v, h); return; }
     if (reg >= 0x040 && reg < 0x080) { if (this.blitter) this.blitter.write(reg, v); return; }
     if (reg >= 0x0a0 && reg < 0x0e0) { this.paula.write(reg, v); return; }
@@ -391,6 +393,9 @@ export class Amiga {
       case 0x108: ag.bplmod1 = (v << 16) >> 16; return;
       case 0x10a: ag.bplmod2 = (v << 16) >> 16; return;
       case 0x1e4: if (this.ecs) { ag.diwhigh = v; ag.diwHighOn = true; de.write(reg, v, h); } return;
+      // AGA: BPLCON4 (the planes' XOR, the sprites' colour banks), FMODE (the fetch widths)
+      case 0x10c: if (this.aga) de.write(reg, v, h); return;
+      case 0x1fc: if (this.aga) ag.fmode = v; return;
     }
   }
 
@@ -640,6 +645,14 @@ export class Amiga {
     const v = this.denise;
     const top = v.lace ? STD_Y * 2 : STD_Y;
     return v.fb[(top + y) * FB_W + STD_X + x] >>> 0;
+  }
+
+  // the A1200: a super-hires pixel of the standard 1280-wide window (Lisa's frame at 1600 across)
+  pixelShres(x, y) {
+    const v = this.denise;
+    if (!v.fbS) return 0;
+    const top = v.lace ? STD_Y * 2 : STD_Y;
+    return v.fbS[(top + y) * FB_W * 2 + STD_X * 2 + x] >>> 0;
   }
 
   // ---------------------------------------------------------------- save states

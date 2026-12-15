@@ -24,6 +24,12 @@ This is the first stage. What is there:
 - Denise's display: 1 to 6 bit planes in lores, 1 to 4 in hires, Extra Half-Brite, HAM6, dual
   playfield with either in front, the scroll delays, modulos, interlace, the display window
   (with ECS's DIWHIGH), the data fetch's start and stop.
+- The A1200's AGA (Alice and Lisa): 256 colour registers of 24 bits through BPLCON3's banks and
+  LOCT, 1 to 8 bit planes in lores, hires and super-hires, FMODE's fetch widths (1x, 2x and 4x:
+  the wider fetch leaving slots to the CPU, copper and blitter), HAM8, Extra Half-Brite and
+  KILLEHB, dual playfield of 16 colours each with PF2OF, BPLCON4's plane XOR (BPLAM) and the
+  sprites' colour banks, BPLCON1's finer and longer delays, the border blank and sprites in the
+  border (BRDRBLNK, BRDSPRT), sprites 32 and 64 pixels wide, Lisa's id.
 - The blitter: area mode (every channel combination and minterm, A's masks, A and B's shifts
   in both directions, modulos, inclusive and exclusive fill with FCI, BZERO, ECS's BLTSIZV,
   BLTSIZH, BLTCON0L and DOFF) and line mode (all eight octants, ONEDOT, textures, XOR), a cycle
@@ -57,8 +63,8 @@ This is the first stage. What is there:
 - Programs and ZIP files dropped onto the page.
 
 Not yet there (later stages): the floppy drive and disk
-images, Kickstart ROMs (AROS's or Commodore's), the 68020's own instructions and timing, AGA's
-display. Section 7 says what is approximate.
+images, Kickstart ROMs (AROS's or Commodore's), the 68020's own instructions and timing.
+Section 7 says what is approximate.
 
 ---
 
@@ -345,6 +351,8 @@ m.takeAudio();            // the sound since the last call: Float32Array, stereo
                           //   m.audioRate (48000 unless set); m.paula.enabled = false makes none
 m.pixel(x, y);            // a lores pixel of the standard 320 x 256 window (y 0-511 with interlace on)
 m.pixelHires(x, y);       // a hires pixel of the standard 640-wide window
+m.pixelShres(x, y);       // the A1200: a super-hires pixel of the standard 1280-wide window
+m.denise.colourOf(n);     // colour register n's colour now (0xAABBGGRR): 0-31, or 0-255 on the A1200
 m.screenshot();           // { width, height, rgba: Uint8Array }
 m.saveState(); m.loadState(state);   // plain objects with typed arrays
 ```
@@ -455,7 +463,12 @@ CPU's waits for its slots, the CIAs' timers and clocks, the keyboard's protocol,
 mouse, dos.library's files, exec's memory, crashes, save states), `tools/test/sprites.mjs`
 (the hardware sprites: DMA lists and the chain down the screen, pixels against a model,
 attached pairs, priorities against one and two playfields, CLXDAT and CLXCON, manual mode,
-hires, the DMA's slots, a save state), `tools/test/blitter.mjs`
+hires, the DMA's slots, a save state), `tools/test/aga.mjs` (the A1200's AGA: Lisa's id,
+colour registers read as 0, 256 colours of 24 bits by bank and LOCT, 8 planes in lores at 1x,
+2x and 4x with the planes' slots a line, hires and super-hires, Extra Half-Brite and KILLEHB,
+7 planes, HAM8 and HAM6, dual playfield with PF2OF and PF2PRI, BPLAM, BPLCON1's AGA delay,
+BRDRBLNK, sprites 32 and 64 wide, ESPRM and OSPRM, BRDSPRT, the A500 and A600 taking none of
+it, the system's AGA registers, a save state), `tools/test/blitter.mjs`
 (the blitter by pixel and by cycles: copies, shifts and masks both ways, minterms, fills,
 ECS's registers, lines in every octant against Bresenham's, each channel combination's
 cycles, refresh and the bit planes taking cycles, BLTEN, BLTPRI against a program on the CPU,
@@ -475,9 +488,10 @@ run without it.
 
 | Tests | Pass |
 | --- | --- |
-| `api.mjs` | 83 of 83 |
+| `api.mjs` | 87 of 87 |
 | `blitter.mjs` | 46 of 46 |
-| `sprites.mjs` | 34 of 34 |
+| `sprites.mjs` | 35 of 35 |
+| `aga.mjs` | 38 of 38 |
 | `paula.mjs` | 27 of 27 |
 | SingleStepTests 68000 (124 files) | 996 321 of 1 000 060 (99.63%), as STEmu |
 
@@ -523,10 +537,19 @@ times with the CPU stopped.
   figures); the 143 ms timeout and the resync's 1 bits are from the HRM, their exact timing
   unchecked. Its buffer holds more than 10 keys and never sends $FA. Caps Lock is a key like
   the others (no light). The power-up stream ($FD, $FE) has gone by when a program starts.
-- **The A1200's AGA is not there yet**: it shows OCS/ECS modes, with ECS's registers. Its
-  DENISEID, Agnus ID and gb_ChipRevBits0 say AGA, so a program may choose AGA modes it can't
-  show yet. The A1200's 68EC020 is AmigaEmu's 68000 core with MOVEC and the VBR; the 68020's
-  other instructions are illegal.
+- **The A1200's AGA** (denise.js, agnus.js, sprites.js) is from the AGA register notes and
+  WinUAE's behaviour as remembered; WinUAE wasn't to hand to compare, so unchecked: the slots
+  inside the 2x and 4x fetch units (the planes' 8 fetches at a unit's start, the rest free),
+  how far past DDFSTOP a wide fetch goes (to the end of the unit DDFSTOP is in), a DDFSTRT off a
+  unit's boundary, the pointers' low bits (not used by a wide fetch), where each width's first
+  pixel shows (as OCS's for the same DDFSTRT), HAM6's low nibble on AGA (the 4-bit value in both
+  nibbles here, so HAM6 pictures look as on the A500), the attached sprites' bank (OSPRM's),
+  LOCT clear copying the high nibbles into the low ones. Not there: the sprites' resolution
+  (SPRES: sprites are always lores pixels), SSCAN2 and the AGA sprite position bits, CLXCON2,
+  BPLAM in HAM modes, BPLCON2's RDRAM, the AGA window's finer DIWHIGH bits, ECS's super-hires
+  and border blank on the A600. A line with super-hires pixels is drawn at 1600 across (fbS);
+  the 800-wide frame shows each pair's mean. The A1200's 68EC020 is AmigaEmu's 68000 core with
+  MOVEC and the VBR (the 68020's own instructions come from its own stage).
 - **Paula's sound** follows the HRM's state machine (as Tom Harte's Clock Signal transcribes
   its figure), a word at a time: the first word is fetched twice (Agnus's pipeline), a block's
   restart takes AUDxLC and AUDxLEN as its last word is fetched and asks for the interrupt as the
@@ -542,13 +565,13 @@ times with the CPU stopped.
   section 4's table are there. A Kickstart image given to `new Amiga({ kickstart })` is
   mapped (with the overlay at 0) but untried.
 - **Not there yet**: Paula's serial port, the disk drives, the real-time clock, the
-  parallel port, AGA, super-hires and ECS's other display modes (productivity, the border
+  parallel port, ECS's other display modes on the A600 (super-hires, productivity, the border
   blank).
 - **The sprites** (`sprites.js`): their DMA slots ($17 + 4n, $19 + 4n), the first control
   words fetched on line 25 and the HSTART that meets the window's first pixel ($80 for
   DIWSTRT's $81: the HRM's own examples disagree) are AmigaEmu's choices, unchecked against a
-  real machine; sprites show only inside the display window (ECS's BRDRSPRT isn't there), and
-  the 1200's AGA sprites (wide, their own bank) aren't either.
+  real machine; on the A500 and A600 sprites show only inside the display window (ECS's
+  BRDRSPRT isn't there); the A1200's wide sprites, their banks and BRDSPRT are above.
 - **The font** in gb_DefaultFont is font8x8 (below), not Topaz.
 
 ---

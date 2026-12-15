@@ -307,6 +307,8 @@ export class NoKickstart {
     // the system's copper list and view
     const copinit = this.copinit = this.sysAlloc(64);
     const cop = [0x0100, 0x0200, 0x008e, 0x2c81, 0x0090, 0x2cc1, 0x0092, 0x0038, 0x0094, 0x00d0, 0x0180, WB_BLUE, 0xffff, 0xfffe];
+    // (the A1200's: FMODE, BPLCON3 and BPLCON4 as well, as Kickstart 3's lists have them)
+    if (m.aga) cop.splice(cop.length - 2, 0, 0x01fc, 0x0000, 0x0106, 0x0c00, 0x010c, 0x0011);
     cop.forEach((v, i) => this.ww(copinit + i * 2, v));
     this.nullList = this.sysAlloc(16);
     [0x0100, 0x0200, 0x0180, 0x0000, 0xffff, 0xfffe].forEach((v, i) => this.ww(this.nullList + i * 2, v));
@@ -512,6 +514,7 @@ export class NoKickstart {
     for (let n = 1; n <= 6; n++) vectors.push(this.rl((cpu.vbr + (24 + n) * 4) >>> 0));
     return {
       dmacon: a.dmacon & 0x7ff, intena: a.intena & 0x7fff, adkcon: a.adkcon & 0x7fff, vbr: cpu.vbr, vectors,
+      aga: m.aga ? { FMODE: a.fmode, BPLCON3: m.denise.bplcon3, BPLCON4: m.denise.bplcon4 } : null,
       cop1lc: this.rl(gfx + 38), view: this.rl(gfx + 34),
       cia: { 'CIA-A CRA': m.ciaA.cra, 'CIA-A CRB': m.ciaA.crb, 'CIA-A ICR mask': m.ciaA.mask, 'CIA-B CRA': m.ciaB.cra, 'CIA-B CRB': m.ciaB.crb, 'CIA-B ICR mask': m.ciaB.mask },
       idNest: this.rb(exec + 294), tdNest: this.rb(exec + 295),
@@ -530,6 +533,11 @@ export class NoKickstart {
     if ((a.intena & 0x7fff) !== was.intena) d.push(`INTENA ${h(a.intena & 0x7fff)}, was ${h(was.intena)}`);
     if ((a.adkcon & 0x7fff) !== was.adkcon) d.push(`ADKCON ${h(a.adkcon & 0x7fff)}, was ${h(was.adkcon)}`);
     if (cpu.vbr !== was.vbr) d.push(`VBR ${h(cpu.vbr, 8)}, was ${h(was.vbr, 8)}`);
+    // (the A1200: the AGA registers a program changed, put back)
+    if (was.aga) {
+      const now = { FMODE: a.fmode, BPLCON3: m.denise.bplcon3, BPLCON4: m.denise.bplcon4 };
+      for (const k of Object.keys(was.aga)) if (now[k] !== was.aga[k]) d.push(`${k} ${h(now[k])}, was ${h(was.aga[k])}`);
+    }
     for (let n = 1; n <= 6; n++) {
       const v = this.rl((cpu.vbr + (24 + n) * 4) >>> 0);
       if (v !== was.vectors[n - 1]) d.push(`the level ${n} interrupt vector ${h(v, 8)}, was ${h(was.vectors[n - 1], 8)}`);
