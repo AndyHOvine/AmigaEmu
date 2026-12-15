@@ -65,8 +65,9 @@ export class Sprites {
     // the line's start (for drawing it) and its changes: [h, sprite, which, value] ...
     this.st = { pos: new Uint16Array(8), ctl: new Uint16Array(8), data: new Uint16Array(8), datb: new Uint16Array(8), armed: new Uint8Array(8) };
     this.log = [];
-    // a line's sprite pixels, by lores position: 2 bits a sprite (bit 2: the odd one attached)
+    // a line's sprite pixels, by lores position: 2 bits a sprite
     this.px = new Uint8Array(8 * 512);
+    this.attPair = new Uint8Array(4);
     // and by the frame's pixels: the colour (16-31, 0 none), the front pair, the groups there
     this.col = new Uint8Array(FB_W);
     this.pair = new Uint8Array(FB_W);
@@ -160,6 +161,9 @@ export class Sprites {
   render() {
     const st = this.st, log = this.log, px = this.px;
     let lo = HN + 1, hi = -1;
+    // each pair attached or not: the odd sprite's ATTACH bit, whether or not it shows on the line
+    const attPair = this.attPair;
+    for (let q = 0; q < 4; q++) attPair[q] = st.ctl[q * 2 + 1] & 0x80;
     for (let n = 0; n < 8; n++) {
       // the sprite's first change on the line (log entry li, taking effect at nextAt)
       let li = 1;
@@ -190,12 +194,13 @@ export class Sprites {
           const out = ((sa >> 15) & 1) | ((sb >> 14) & 2);
           sa = (sa << 1) & 0xffff; sb = (sb << 1) & 0xffff; count--;
           if (out) {
-            px[base + h + 1] = out | (att && (ctl & 0x80) ? 4 : 0);
+            px[base + h + 1] = out;
             if (h + 1 < lo) lo = h + 1;
             if (h + 1 > hi) hi = h + 1;
           }
         } else if (nextAt === Infinity && (!armed || h > hs)) break;
       }
+      if (att) attPair[n >> 1] = ctl & 0x80;
     }
     // the colour, the front pair and the groups at each of the frame's pixels (those of the line
     // before cleared first)
@@ -212,7 +217,7 @@ export class Sprites {
         const e = px[(q * 2) * 512 + h], o = px[(q * 2 + 1) * 512 + h];
         if (!e && !o) continue;
         if (e || (en & (1 << q))) g |= 1 << q;
-        if (o & 4) c = 16 + ((e & 3) | ((o & 3) << 2));
+        if (attPair[q]) c = 16 + (e | (o << 2));
         else c = 16 + q * 4 + (e || o);
         p = q;
       }

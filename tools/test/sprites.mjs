@@ -140,6 +140,17 @@ const ROWS = [[0x8001, 0x0000], [0x4002, 0x4002], [0x2004, 0xffff], [0x0000, 0x1
   const e3 = { x: 80, y: 30, rows: [[0x0000, 0x0000]] }, o3 = { x: 80, y: 30, rows: [[0x8000, 0x0000]], att: true };
   const m3 = screen({ sprites: [[e3], [o3]] });
   check('attached: the odd sprite alone is colour 20', m3.pixel(80, 30) === rgb(PAL[20]), hex(m3.pixel(80, 30), 8));
+  // attached on pair 2 (sprites 4 and 5), the odd sprite clear under half the even one: the
+  // even sprite's pens are still colours 17-19 there (an attached pair is one 4-bit sprite)
+  const e5 = { x: 120, y: 30, rows: [[0xffff, 0xff00]] }, o5 = { x: 120, y: 30, rows: [[0x00ff, 0x0000]], att: true };
+  const m5 = screen({ sprites: [[], [], [], [], [e5], [o5]] });
+  let ok5 = true; const s5 = [];
+  for (let c = 0; c < 16; c++) {
+    const v = model(e5, 120 + c, 30) | (model(o5, 120 + c, 30) << 2);
+    const want = v ? rgb(PAL[16 + v]) : rgb(0);
+    if (m5.pixel(120 + c, 30) !== want) { ok5 = false; s5.push(`${c}: ${hex(m5.pixel(120 + c, 30), 8)} not ${hex(want, 8)}`); }
+  }
+  check('attached sprites 4 and 5: colours 17-31, the even sprite alone in 17-19', ok5, s5.join(', '));
   // two pairs in front of each other: pair 0 in front of pair 1
   const m4 = screen({ sprites: [[{ x: 60, y: 40, rows: [[0x8000, 0]] }], [], [{ x: 60, y: 40, rows: [[0xc000, 0]] }]] });
   check('sprite 0 in front of sprite 2', m4.pixel(60, 40) === rgb(PAL[17]) && m4.pixel(61, 40) === rgb(PAL[21]));
