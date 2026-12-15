@@ -33,7 +33,7 @@ async function assembler() {
   const entry = path.join(OUT, 'hewco-asm-entry.ts');
   const bundle = path.join(OUT, 'hewco-asm.mjs');
   const fwd = (p) => p.replace(/\\/g, '/');
-  fs.writeFileSync(entry, `export { assemble } from '${fwd(path.join(src, 'core.ts'))}';\nexport { cpu68k } from '${fwd(path.join(src, 'cpu68k.ts'))}';\n`);
+  fs.writeFileSync(entry, `export { assemble } from '${fwd(path.join(src, 'core.ts'))}';\nexport { cpu68k, cpu68020 } from '${fwd(path.join(src, 'cpu68k.ts'))}';\n`);
   const esbuild = path.join(BASIC, 'compiler', 'node_modules', 'esbuild', 'bin', 'esbuild');
   execFileSync(process.execPath, [esbuild, entry, '--bundle', '--format=esm', '--platform=node', `--outfile=${bundle}`, '--log-level=error']);
   asm = await import(pathToFileURL(bundle).href);
@@ -46,8 +46,8 @@ const KINDS = {
 };
 
 // the source assembled: { hunks: [{ kind, bytes, size, relocs: Map(target -> offsets) }], symbols }
-async function build(source) {
-  const { assemble, cpu68k } = await assembler();
+async function build(source, cpu) {
+  const { assemble, cpu68k, cpu68020 } = await assembler();
   const order = [];
   for (const m of source.matchAll(/^\s*(?:\.)?(?:segment|section)\s+(\w+)/gim)) if (!order.includes(m[1].toLowerCase())) order.push(m[1].toLowerCase());
   if (!order.includes('code')) order.unshift('code');
@@ -56,7 +56,7 @@ async function build(source) {
     for (const s of sizes.keys()) b.set(s, (order.indexOf(s) < 0 ? order.length : order.indexOf(s)) * SPACING);
     return b;
   };
-  const res = assemble(cpu68k, [{ text: source, pos: null }], layout, () => { throw new Error('incbin not used'); });
+  const res = assemble(cpu === '68020' ? cpu68020 : cpu68k, [{ text: source, pos: null }], layout, () => { throw new Error('incbin not used'); });
   if (res.errors.length) throw new Error('Assembler: ' + res.errors.map((e) => `${e.pos ? 'line ' + e.pos.line + ': ' : ''}${e.message}`).join('; '));
   const segs = order.map((n) => res.segments.find((s) => s.name === n)).filter(Boolean);
   const hunks = segs.map((s) => {
@@ -115,16 +115,17 @@ export function hunkFile(hunks, { extra = null } = {}) {
   return new Uint8Array(out);
 }
 
-// the source assembled into an executable (cached): { bytes, symbols, hunks }
+// the source assembled into an executable (cached): { bytes, symbols, hunks }. opts.cpu '68020':
+// assembled for the 68020 (the A1200's instructions and addressing modes)
 export async function program(source, opts = {}) {
-  const key = crypto.createHash('sha256').update(JSON.stringify([source, opts.headerLongs || null, opts.contentLongs || null])).digest('hex').slice(0, 16);
+  const key = crypto.createHash('sha256').update(JSON.stringify([source, opts.headerLongs || null, opts.contentLongs || null, ...(opts.cpu ? [opts.cpu] : [])])).digest('hex').slice(0, 16);
   const file = path.join(PROGRAMS, `prog-${key}.json`);
   used.add(path.basename(file));
   if (fs.existsSync(file)) {
     const j = JSON.parse(fs.readFileSync(file, 'utf8'));
     return { bytes: Uint8Array.from(Buffer.from(j.bytes, 'base64')), symbols: j.symbols };
   }
-  const { hunks, symbols } = await build(source);
+  const { hunks, symbols } = await build(source, opts.cpu);
   if (opts.headerLongs) opts.headerLongs.forEach((n, i) => { if (n !== undefined) hunks[i].headerLongs = n; });
   if (opts.contentLongs) opts.contentLongs.forEach((n, i) => { if (n !== undefined) hunks[i].contentLongs = n; });
   const bytes = hunkFile(hunks);

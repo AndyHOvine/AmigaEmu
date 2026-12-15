@@ -11,8 +11,18 @@ This is the first stage. What is there:
 
 - The 68000 from STEmu: every instruction and addressing mode, the exceptions and the
   interrupts, with the cycle counts of Motorola's microcode and the prefetch queue. It passes
-  99.63% of the SingleStepTests 68000 suite, the same tests as STEmu's (section 6). Here it
-  also has MOVEC and the VBR on the A1200, so that start-up code finds the vector base there.
+  99.63% of the SingleStepTests 68000 suite, the same tests as STEmu's (section 6). The A500
+  and A600 have it.
+- The A1200's 68EC020 (cpu68020.js): the 68000 grown into it, with the 020's instructions
+  (MULS.L / MULU.L with 32- and 64-bit products, DIVS.L / DIVU.L / DIVSL.L / DIVUL.L, EXTB.L,
+  CHK.L, LINK.L, RTD, CMP2 / CHK2, CAS, MOVES, PACK / UNPK, MOVE from CCR, TRAPcc, Bcc.L, the
+  bit field instructions), its addressing modes (scaled indexes, the full extension word with
+  memory indirect), its exception frames with their format words, MOVEC's control registers
+  (VBR, CACR, CAAR, SFC, DFC, USP, MSP, ISP), words and longs at odd addresses, and the 256-byte
+  instruction cache: on as Kickstart 3 leaves it, filled while CACR says so, and not watching
+  writes (changed code runs as it was until the cache is cleared). Its times are the 68020
+  manual's cache-case times, with chip RAM's waits (a long one access on the 32-bit chip bus)
+  and the instruction fetches the cache doesn't give on top.
 - The Amiga 500 (OCS, 512K chip and 512K slow RAM), the Amiga 600 (ECS, 1 MB chip) and the
   Amiga 1200 (2 MB chip, the CPU at 14 MHz), each with its chip, slow and fast RAM chosen;
   the memory map as the machines have it.
@@ -63,7 +73,7 @@ This is the first stage. What is there:
 - Programs and ZIP files dropped onto the page.
 
 Not yet there (later stages): the floppy drive and disk
-images, Kickstart ROMs (AROS's or Commodore's), the 68020's own instructions and timing.
+images, Kickstart ROMs (AROS's or Commodore's), an FPU (the A1200's 68EC020 has none).
 Section 7 says what is approximate.
 
 ---
@@ -391,11 +401,16 @@ A function that isn't there stops the run, naming it (`m.error`); so does one th
 version hasn't. OpenLibrary gives exec, graphics, dos and intuition (asked for by a version no
 newer than the model's), and 0 for a newer version or any other library.
 
-- **Supervisor** calls the routine at A5 in supervisor mode with a 68000's exception frame on
-  the supervisor stack (SR, then the return address), so the routine ends with RTE, on the
-  A1200 too (a real 68020 would push a format word as well: AmigaEmu's core is a 68000's).
-- **The VBR** is 0. On the A1200, MOVEC reads and writes it (and CACR, SFC, DFC, USP); on the
-  A500 and A600 MOVEC is an illegal instruction, as on a 68000: read AttnFlags first.
+- **Supervisor** calls the routine at A5 in supervisor mode with an exception frame on the
+  supervisor stack (SR, then the return address, and on the A1200 the 68020's format word,
+  $0020), so the routine ends with RTE.
+- **The VBR** is 0. On the A1200, MOVEC reads and writes it (and CACR, CAAR, SFC, DFC, USP,
+  MSP, ISP); on the A500 and A600 MOVEC is an illegal instruction, as on a 68000: read
+  AttnFlags first.
+- **The cache**: on the A1200 the instruction cache is on when a program starts (CACR 1, as
+  Kickstart 3 leaves it) and empty (LoadSeg clears it). CacheClearU and CacheClearE empty it;
+  CacheControl sets EnableI and FreezeI by the mask, empties it for ClearI, and gives the old
+  bits back. On the A500 and A600 they do nothing (CacheControl keeps bit 0 for the asking).
 - **WaitTOF** returns at the next frame's start, even with interrupts off (a real one would
   wait for ever); **Delay** waits its ticks of 1/50 s; **WaitPort** waits for a message (only
   the WBStartup message ever comes); **WaitBlit** waits for the blitter to finish.
@@ -476,13 +491,17 @@ WaitBlit and the BLIT interrupt from a program, a save state part way through),
 `tools/test/paula.mjs` (the sound: each channel's slot, periods, lengths, the block's restart
 and interrupt, LEN 1, periods too short for the DMA, DMA off part way, manual mode, attach
 volume and period, left and right, pitch, volume, the LED filter, level 4 from a program, a
-save state part way through) and
+save state part way through), `tools/test/cpu020.mjs` (the A1200's 68EC020 with small
+68020 programs: each instruction group's results and flags, the addressing modes, the
+exception frames and RTE's formats, the control registers, the cache's stale code, freeze and
+entry clear, the times, the A500 keeping the 68000, an address error's frame, a save state) and
 `tools/test/cpu-tests.mjs` (the SingleStepTests 68000 suite, found in STEmu's
 `tools/test/downloads/` when it is beside this project, else fetched with `npm run
 fetch-tests`: about 190 MB, not part of the project). `npm run test:quick` runs 200 tests of
 each CPU file. See `tools/test/README.md`.
 
-The test programs are 68000 assembler inside `api.mjs`, `blitter.mjs` and `paula.mjs`, made into hunk files with Hewco
+The test programs are 68000 assembler inside `api.mjs`, `blitter.mjs` and `paula.mjs` (68020 in
+`cpu020.mjs`), made into hunk files with Hewco
 BASIC's own assembler (`tools/test/asm.mjs`), and kept in `tools/test/programs/` so the tests
 run without it.
 
@@ -493,6 +512,7 @@ run without it.
 | `sprites.mjs` | 35 of 35 |
 | `aga.mjs` | 38 of 38 |
 | `paula.mjs` | 27 of 27 |
+| `cpu020.mjs` | 139 of 139 |
 | SingleStepTests 68000 (124 files) | 996 321 of 1 000 060 (99.63%), as STEmu |
 
 The CPU's failures are STEmu's known ones (ASR's X and C flags, two `ASL.b` tests and one
@@ -510,8 +530,8 @@ times with the CPU stopped.
   position: refresh is put at colour clocks $01-$07, the CPU's own slots are the even ones.
   The bit planes' fetch order within a unit (lores - 4 6 2 - 3 5 1, hires 4 2 3 1 4 2 3 1) is
   the HRM's figures'. A CPU access to the chip bus waits for a free even slot and takes two
-  colour clocks; on the A1200 the 68000 core runs at 14 MHz with the same two-colour-clock chip
-  accesses (its 68EC020 and Alice's 32-bit chip bus come in a later stage). A word loaded into
+  colour clocks; on the A1200 the 68EC020 runs at 14 MHz with the same two-colour-clock chip
+  accesses, a long one access on Alice's 32-bit chip bus. A word loaded into
   Denise at colour clock c shows from lores position 2c + 3 (so DDFSTRT $38 meets DIWSTRT
   $81, as the HRM's formula says), and a register written at colour clock c changes the
   picture from there too: the delay is AmigaEmu's choice.
@@ -548,8 +568,16 @@ times with the CPU stopped.
   (SPRES: sprites are always lores pixels), SSCAN2 and the AGA sprite position bits, CLXCON2,
   BPLAM in HAM modes, BPLCON2's RDRAM, the AGA window's finer DIWHIGH bits, ECS's super-hires
   and border blank on the A600. A line with super-hires pixels is drawn at 1600 across (fbS);
-  the 800-wide frame shows each pair's mean. The A1200's 68EC020 is AmigaEmu's 68000 core with
-  MOVEC and the VBR (the 68020's own instructions come from its own stage).
+  the 800-wide frame shows each pair's mean.
+- **The A1200's 68EC020**: an instruction takes the 68020 User's Manual's cache-case time (as
+  remembered, not checked against the manual's pages or a real A1200: no WinUAE here), plus
+  each access's wait past 3 clocks, plus each instruction long fetched from memory (a cache
+  miss, or the cache off) in full: a real 020 fetches while it works, so a loop without the
+  cache is a little slower here. The full extension word's forms add 2 clocks, a long
+  displacement 2 more and a memory indirection 3 (near enough). The trace on change of flow
+  (T0), the master stack (M bit), CALLM, RTM, CAS2 and BKPT aren't there (the last four are
+  illegal instructions). An address error or bus error pushes the short bus fault frame
+  (format $A) and RTE of it runs the instruction again.
 - **Paula's sound** follows the HRM's state machine (as Tom Harte's Clock Signal transcribes
   its figure), a word at a time: the first word is fetched twice (Agnus's pipeline), a block's
   restart takes AUDxLC and AUDxLEN as its last word is fetched and asks for the interrupt as the

@@ -31,7 +31,7 @@ const MASK = [0, 0xff, 0xffff, 0, 0xffffffff];
 const MSB = [0, 0x80, 0x8000, 0, 0x80000000];
 
 // thrown for an address error or a bus error (group 0 exceptions)
-class Group0 {
+export class Group0 {
   constructor(vector, addr, read, fc, inst) {
     this.vector = vector;
     this.addr = addr;
@@ -1518,18 +1518,18 @@ export class Cpu68k {
 }
 
 // ---------------------------------------------------------------- addressing mode classes
-const ALL = 0xfff; // every mode: Dn An (An) (An)+ -(An) d16 d8 abs.W abs.L d16(PC) d8(PC) #
-const DATA = 0xffd; // not An
-const DATA_NOIMM = 0x7fd; // not An or #
-const ALT = 0x1ff; // alterable: not PC-relative or #
-const DATA_ALT = 0x1fd;
-const MEM_ALT = 0x1fc;
-const CONTROL = 0x7e4; // (An) d16 d8 abs.W abs.L d16(PC) d8(PC)
-const CONTROL_ALT = 0x1e4;
+export const ALL = 0xfff; // every mode: Dn An (An) (An)+ -(An) d16 d8 abs.W abs.L d16(PC) d8(PC) #
+export const DATA = 0xffd; // not An
+export const DATA_NOIMM = 0x7fd; // not An or #
+export const ALT = 0x1ff; // alterable: not PC-relative or #
+export const DATA_ALT = 0x1fd;
+export const MEM_ALT = 0x1fc;
+export const CONTROL = 0x7e4; // (An) d16 d8 abs.W abs.L d16(PC) d8(PC)
+export const CONTROL_ALT = 0x1e4;
 
 // bit n of a class for each mode: 0 Dn, 1 An, 2 (An), 3 (An)+, 4 -(An), 5 d16(An), 6 d8(An,Xn),
 // 7 abs.W, 8 abs.L, 9 d16(PC), 10 d8(PC,Xn), 11 #
-function validEa(mode, reg, kinds) {
+export function validEa(mode, reg, kinds) {
   const k = mode < 7 ? mode : reg < 5 ? 7 + reg : 99;
   return k < 12 && (kinds & (1 << k)) !== 0;
 }

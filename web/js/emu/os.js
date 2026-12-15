@@ -449,6 +449,8 @@ export class NoKickstart {
   start(bytes, { name = 'PROGRAM', args = '', workbench = false } = {}) {
     const m = this.m, cpu = m.cpu;
     const seg = this.loadSeg(bytes, name);
+    // (the A1200: Kickstart 3 leaves the 68EC020's instruction cache on, and LoadSeg clears it)
+    if (cpu.is020) { cpu.cacr = 1; cpu.clearCache(); }
     const pr = this.process;
     const STACK = 8192;
     const stack = this.allocMem(STACK, MEMF.PUBLIC | MEMF.CLEAR);
@@ -605,9 +607,12 @@ export class NoKickstart {
   crash(v) {
     const m = this.m, cpu = m.cpu, sp = cpu.a[7] >>> 0;
     const group0 = v === 2 || v === 3;
-    const pc = this.rl(sp + (group0 ? 10 : 2));
+    // (the 68000's group 0 frame has the PC at 10 and the address at 2; the 68020's format $A
+    // frame the PC at 2 and the address at 16)
+    const f20 = !!cpu.is020;
+    const pc = this.rl(sp + (group0 && !f20 ? 10 : 2));
     const what = BOMBS[v] || (v >= 32 && v < 48 ? `TRAP #${v - 32}` : `exception ${v}`);
-    const extra = group0 ? ` (address $${this.rl(sp + 2).toString(16).toUpperCase().padStart(6, '0')})` : '';
+    const extra = group0 ? ` (address $${this.rl(sp + (f20 ? 16 : 2)).toString(16).toUpperCase().padStart(6, '0')})` : '';
     m.fail(`${what} at $${pc.toString(16).toUpperCase().padStart(6, '0')}${extra}`, pc);
     return 'jump';
   }
@@ -711,6 +716,8 @@ export class NoKickstart {
     cpu.a[7] = sp + 4;
     const sr = cpu.sr;
     cpu.setSuper(1);
+    // (the 68020's frame has its format word: format 0, the privilege violation's vector)
+    if (cpu.is020) { cpu.a[7] -= 2; this.ww(cpu.a[7] >>> 0, 0x0020); }
     cpu.a[7] -= 4; this.wl(cpu.a[7] >>> 0, ret);
     cpu.a[7] -= 2; this.ww(cpu.a[7] >>> 0, sr);
     cpu.jump(cpu.a[5] >>> 0);
@@ -801,12 +808,17 @@ export class NoKickstart {
     if (b && Object.values(this.libs).includes(b)) { const n = this.rw(b + 32); if (n) this.ww(b + 32, n - 1); }
   }
 
-  exec_CacheClearU() {}
-  exec_CacheClearE() {}
+  // the 68EC020's instruction cache emptied (nothing to do on a 68000)
+  exec_CacheClearU(cpu) { if (cpu.clearCache) cpu.clearCache(); }
+  exec_CacheClearE(cpu) { if (cpu.clearCache) cpu.clearCache(); }
+  // CACRF_EnableI (bit 0), CACRF_FreezeI (1), CACRF_ClearI (3): the old EnableI and FreezeI back
   exec_CacheControl(cpu) {
-    const old = cpu.cacr & 1 ? 1 : 0;
+    const old = cpu.cacr & 3;
     const bits = cpu.d[0] >>> 0, mask = cpu.d[1] >>> 0;
-    if (mask & 1) cpu.cacr = (cpu.cacr & ~1) | (bits & 1);
+    if (cpu.is020) {
+      cpu.cacr = ((cpu.cacr & ~mask) | (bits & mask)) & 3;
+      if (mask & bits & 8) cpu.clearCache();
+    } else if (mask & 1) cpu.cacr = (cpu.cacr & ~1) | (bits & 1);
     cpu.d[0] = old;
   }
 

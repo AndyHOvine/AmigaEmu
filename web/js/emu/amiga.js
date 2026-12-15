@@ -30,6 +30,7 @@
 // ROM at $F80000. Nothing else answers: reads give 0, writes go nowhere (no bus errors).
 
 import { Cpu68k } from './cpu68k.js';
+import { Cpu68020 } from './cpu68020.js';
 import { Agnus, LINE_CCK, LONG_LINES, SHORT_LINES, REG, DMAF, INTF } from './agnus.js';
 import { Denise, FB_W, FB_LINES, STD_X, STD_Y } from './denise.js';
 import { Cia } from './cia.js';
@@ -88,7 +89,7 @@ export class Amiga {
     this.chip = new Uint8Array(this.chipSize);
     this.slow = new Uint8Array(this.slowSize);
     this.fast = new Uint8Array(this.fastSize);
-    this.cpu = new Cpu68k(this);
+    this.cpu = model === 'a1200' ? new Cpu68020(this) : new Cpu68k(this);
     this.cpu.movec = model === 'a1200';
     this.cpu.nativeFrom = ROM_BASE;
     this.cpu.slots = false;
@@ -265,6 +266,32 @@ export class Amiga {
     if (a >= 0xa00000 && a < 0xc00000) { this.ciaWait(); return (this.ciaRead(a) << 8) | this.ciaRead(a + 1); }
     if (a >= 0x200000 && a < 0x200000 + this.fastSize) { const o = a - 0x200000; return (this.fast[o] << 8) | this.fast[o + 1]; }
     return (this.romByte(a) << 8) | this.romByte(a + 1);
+  }
+
+  // a long in one access where the bus is 32 bits (the A1200's chip RAM: the 68EC020's long is
+  // one slot), else as two words
+  read32(a) {
+    if (a < 0x200000 && !(this.ovl && a < 0x80000)) {
+      this.chipBus();
+      const o = a & this.chipMask;
+      const v = ((this.chip[o] << 24) | (this.chip[o + 1] << 16) | (this.chip[(o + 2) & this.chipMask] << 8) | this.chip[(o + 3) & this.chipMask]) >>> 0;
+      this.chipDone();
+      return v;
+    }
+    const h = this.read16(a);
+    return ((h << 16) | this.read16(a + 2)) >>> 0;
+  }
+
+  write32(a, v) {
+    if (a < 0x200000) {
+      this.chipBus();
+      const o = a & this.chipMask;
+      this.chip[o] = v >>> 24; this.chip[o + 1] = (v >>> 16) & 0xff; this.chip[(o + 2) & this.chipMask] = (v >>> 8) & 0xff; this.chip[(o + 3) & this.chipMask] = v & 0xff;
+      this.chipDone();
+      return;
+    }
+    this.write16(a, v >>> 16);
+    this.write16(a + 2, v & 0xffff);
   }
 
   write8(a, v) {
