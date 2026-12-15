@@ -1,8 +1,8 @@
 // AmigaEmu: an Amiga 500, 600 or 1200 running AmigaDOS programs in the web page (from STEmu's
 // page, by HEWCO). GPL v2 or later, see LICENSE.
 //
-// The page has no sound yet (Paula comes in a later stage) and needs no Kickstart: the program
-// is loaded and started as AmigaDOS would, on AmigaEmu's own system (emu/os.js).
+// The page needs no Kickstart: the program is loaded and started as AmigaDOS would, on
+// AmigaEmu's own system (emu/os.js). Paula's sound plays through an AudioWorklet (host/audio.js).
 
 import { Amiga, MODELS } from './emu/amiga.js';
 import { expand, pickProgram, amigaName } from './emu/media.js';
@@ -11,6 +11,7 @@ import { FILTER_DEFAULTS } from './host/crtfilter.js';
 import { Input, DEFAULT_JOY_KEYS } from './host/input.js';
 import { createUi } from './host/ui.js';
 import { SaveStates } from './host/savestates.js';
+import { Audio } from './host/audio.js';
 
 export const DEFAULTS = {
   model: 'a500', // 'a500', 'a600' or 'a1200'
@@ -23,6 +24,7 @@ export const DEFAULTS = {
   touchKeys: {}, // keys the touch controls also press: { up, down, left, right, fire1, fire2 }
   gamepad: { enabled: true },
   mouse: 'capture',
+  audio: { volume: 0.7, muted: false },
   display: { ...DISPLAY_DEFAULTS },
   ui: {
     title: 'Amiga', toolbar: true, settings: true, minimal: false, clickToStart: true, touchControls: 'auto',
@@ -35,7 +37,7 @@ export const DEFAULTS = {
   urlParams: true,
 };
 
-const PREF_KEYS = ['aspect', 'scanlines', 'integerScale', 'smooth', 'filter', 'joyKeys', 'model', 'chip', 'slow', 'fast', 'workbench', 'mouse'];
+const PREF_KEYS = ['volume', 'muted', 'aspect', 'scanlines', 'integerScale', 'smooth', 'filter', 'joyKeys', 'model', 'chip', 'slow', 'fast', 'workbench', 'mouse'];
 const SHARED_PREF_KEYS = ['aspect', 'scanlines', 'integerScale', 'smooth', 'filter'];
 const SHARED_PREFS_KEY = 'amigaemu:shared';
 const DISK_PREFIX = 'amigaemu:disk:';
@@ -173,6 +175,7 @@ export class AmigaEmu {
     this.diskDirty = new Set();
     this.acc = 0;
     this.lastTime = 0;
+    this.audio = new Audio();
   }
 
   isShared(key) { return this.opts.persistShared && SHARED_PREF_KEYS.includes(key); }
@@ -226,6 +229,9 @@ export class AmigaEmu {
       },
     });
     this.setupHotkeys();
+    this.audio.setVolume(this.pref('volume', o.audio.volume));
+    this.audio.setMuted(this.pref('muted', o.audio.muted));
+    this.audio.onReady = (rate) => { if (this.machine) this.machine.audioRate = rate; };
 
     try {
       await this.loadConfiguredMedia();
@@ -240,7 +246,7 @@ export class AmigaEmu {
     this.ui.attachInput();
     this.ui.resize();
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) this.saveDisk(); else this.lastTime = 0;
+      if (document.hidden) { this.audio.suspend(); this.saveDisk(); } else { if (!this.paused) this.audio.resume(); this.lastTime = 0; }
     });
     window.addEventListener('pagehide', () => this.saveDisk());
     this.diskTimer = setInterval(() => this.saveDisk(), 3000);
@@ -265,11 +271,15 @@ export class AmigaEmu {
     }
   }
 
-  start() {
+  async start() {
     if (this.started) return;
     this.started = true;
     this.ui.hideStart();
+    try { await this.audio.start(); } catch (e) { console.warn(e); }
   }
+
+  setVolume(v) { this.audio.setVolume(v); this.savePref('volume', this.audio.volume); }
+  setMuted(m) { this.audio.setMuted(m); this.savePref('muted', !!m); this.ui.update(); }
 
   // ---------------------------------------------------------------- the program
   // called once at the start to load the config's media; a host may replace it (Hewco's
@@ -367,9 +377,12 @@ export class AmigaEmu {
     if (m) {
       m.onExit = m.onConsole = m.onFileWrite = null;
       m.configure(opts);
+      m.audioRate = this.audio.sampleRate;
       return m;
     }
-    return new Amiga(opts);
+    const a = new Amiga(opts);
+    a.audioRate = this.audio.sampleRate;
+    return a;
   }
 
   reset() {
@@ -514,7 +527,7 @@ export class AmigaEmu {
 
   pause(p = true) {
     this.paused = !!p;
-    if (!this.paused) this.lastTime = 0;
+    if (this.paused) this.audio.suspend(); else { this.audio.resume(); this.lastTime = 0; }
     this.ui.update();
   }
 
@@ -606,18 +619,26 @@ export class AmigaEmu {
     this.lastTime = now;
     const frameMs = m.frameCycles / m.clock * 1000;
     let ran = 0;
+    const snd = m.paula;
     if (this.warp) {
+      snd.enabled = false;
       const t0 = performance.now();
       do { m.runFrame(); ran++; } while (performance.now() - t0 < 14);
       this.acc = 0;
+      this.audio.clear();
+      snd.take();
     } else {
+      snd.enabled = this.started && this.audio.ready;
       this.acc += dt;
       while (this.acc >= frameMs && ran < 4) {
+        snd.setRateTrim(this.audio.trim(this.audio.sampleRate * 0.06));
         m.runFrame();
         this.acc -= frameMs;
         ran++;
       }
       if (ran === 4) this.acc = 0;
+      const samples = snd.take();
+      if (snd.enabled) this.audio.push(samples);
     }
     if (ran) {
       this.renderer.draw(m.video);

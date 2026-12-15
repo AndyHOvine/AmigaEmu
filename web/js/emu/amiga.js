@@ -36,6 +36,7 @@ import { Cia } from './cia.js';
 import { Keyboard, KEYCODES } from './keyboard.js';
 import { NoKickstart, ROM_BASE, MEMF } from './os.js';
 import { Blitter } from './blitter.js';
+import { Paula } from './paula.js';
 
 export const PAL_HZ = 7093790;
 export const CCK_HZ = PAL_HZ / 2;
@@ -106,6 +107,7 @@ export class Amiga {
     this.ciaA.onSpMode = (out) => this.keyboard.spMode(out, this.cpu.cycles);
     this.keyboard = new Keyboard(this.hz, this.ciaA, (t) => this.reschedule(t));
     this.blitter = new Blitter(this);
+    this.paula = new Paula(this, this.audioRate || 48000);
     this.os = new NoKickstart(this);
     this.cpu.native = (op) => this.os.native(op);
     this.cpu.iack = () => -1; // (the autovectors)
@@ -165,6 +167,7 @@ export class Amiga {
     this.keyboard.reset(this.cpu.cycles);
     this.agnus.cck = Math.floor(this.cpu.cycles / this.k);
     this.agnus.lineStart = this.agnus.cck;
+    this.paula.reset();
     this.denise.startLine(0);
     this.ovl = 1;
     this.updateIpl();
@@ -348,6 +351,7 @@ export class Amiga {
     }
     if (reg >= 0x110 && reg < 0x11c) { de.bpldat(((reg - 0x110) >> 1) + 1, v, h); return; }
     if (reg >= 0x040 && reg < 0x080) { if (this.blitter) this.blitter.write(reg, v); return; }
+    if (reg >= 0x0a0 && reg < 0x0e0) { this.paula.write(reg, v); return; }
     switch (reg) {
       case 0x02a: ag.lof = (v >> 15) & 1; return;
       case 0x02e: ag.copcon = v; return;
@@ -365,6 +369,7 @@ export class Amiga {
       case 0x094: ag.ddfstop = v & 0xfe; return;
       case 0x096:
         if (v & 0x8000) ag.dmacon |= v & 0x07ff; else ag.dmacon &= ~v & 0x07ff;
+        this.paula.dmacon();
         return;
       case 0x09a: ag.setIntena(v); return;
       case 0x09c:
@@ -466,6 +471,9 @@ export class Amiga {
     if (c * k < t) t = c * k;
     // (a blit running: back no later than it could end)
     if (this.blitter.busy && (ag.dmacon & 0x240) === 0x240) t = Math.min(t, (ag.cck + this.blitter.cyclesLeft()) * k);
+    // (an audio interrupt due)
+    const p = this.paula.nextIrq();
+    if (p * k < t) t = Math.max(p * k, this.cpu.cycles);
     return Math.min(t, this.ciaA.next, this.ciaB.next, this.keyboard.next);
   }
 
@@ -473,6 +481,7 @@ export class Amiga {
   catchUp() {
     const now = this.cpu.cycles;
     this.agnus.sync(Math.floor(now / this.k));
+    this.paula.sync(this.agnus.cck);
     if (now >= this.ciaA.next) this.ciaA.run(now);
     if (now >= this.ciaB.next) this.ciaB.run(now);
     if (now >= this.keyboard.next) this.keyboard.run(now);
@@ -575,6 +584,13 @@ export class Amiga {
   pokeLong(a, v) { this.pokeWord(a, v >>> 16); this.pokeWord(a + 2, v & 0xffff); }
 
   // ---------------------------------------------------------------- output
+  // the sound since the last call (paula.js: stereo, interleaved, -1..1, at audioRate)
+  takeAudio() { return this.paula.take(); }
+
+  // the sound's sample rate (48000 unless set)
+  get audioRate() { return this._audioRate || 48000; }
+  set audioRate(r) { this._audioRate = r; if (this.paula) this.paula.setSampleRate(r); }
+
   print(text) {
     this.console += text;
     if (this.console.length > 65536) this.console = this.console.slice(-32768);
@@ -625,7 +641,7 @@ export class Amiga {
       model: this.model, chipSize: this.chipSize, slowSize: this.slowSize, fastSize: this.fastSize, kickVersion: this.kickVersion,
       cpu: this.cpu.saveState(), chip: this.chip.slice(), slow: this.slow.slice(), fast: this.fast.slice(),
       agnus: this.agnus.saveState(), denise: this.denise.saveState(), ciaA: this.ciaA.saveState(), ciaB: this.ciaB.saveState(),
-      keyboard: this.keyboard.saveState(), blitter: this.blitter.saveState(), os: this.os.saveState(),
+      keyboard: this.keyboard.saveState(), blitter: this.blitter.saveState(), os: this.os.saveState(), paula: this.paula.saveState(),
       files: [...this.files].map(([k, v]) => [k, v.slice()]),
       regs: {
         ovl: this.ovl, joyX: this.joyX.slice(), joyY: this.joyY.slice(), joyBits: this.joyBits.slice(), joyOn: this.joyOn.slice(),
@@ -648,6 +664,7 @@ export class Amiga {
     this.ciaB.loadState(s.ciaB);
     this.keyboard.loadState(s.keyboard);
     if (s.blitter) this.blitter.loadState(s.blitter);
+    if (s.paula) this.paula.loadState(s.paula);
     this.os.loadState(s.os);
     this.files = new Map(s.files.map(([k, v]) => [k, v.slice()]));
     const { custom, ...rest } = s.regs;

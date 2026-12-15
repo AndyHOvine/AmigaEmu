@@ -10,6 +10,8 @@ const ICONS = {
   warp: '<path d="M3 6l8 6-8 6zm9 0l8 6-8 6z"/>',
   crt: '<path d="M3 4h18v13H3zm2 2v9h14V6zM8 19h8v2H8zM6 8h12v1H6zm0 3h12v1H6z"/>',
   mouse: '<path d="M12 2a6 6 0 0 0-6 6v8a6 6 0 0 0 12 0V8a6 6 0 0 0-6-6zm-1 2.1V9H8V8a4 4 0 0 1 3-3.9zm2 0A4 4 0 0 1 16 8v1h-3zM8 11h8v5a4 4 0 0 1-8 0z"/>',
+  sound: '<path d="M4 9h4l5-4v14l-5-4H4zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/>',
+  mute: '<path d="M4 9h4l5-4v14l-5-4H4zm12.6.4L18 8l2 2 2-2 1.4 1.4-2 2 2 2L22 15l-2-2-2 2-1.4-1.6 2-2z"/>',
   settings: '<path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.4-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.4L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.4 2.5-1a7.4 7.4 0 0 0 1.7 1L11 21h4l.4-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.4zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/>',
   load: '<path d="M3 5h7l2 2h9v12H3zm9 4l-4 4h3v4h2v-4h3z"/>',
   fullscreen: '<path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z"/>',
@@ -87,6 +89,7 @@ export function createUi(app, container) {
     if (r.filter.enabled || r.scanlines > 0) app.setDisplay({ filter: { enabled: false }, scanlines: 0 });
     else app.setDisplay({ filter: { enabled: true } });
   });
+  const bMute = btn('sound', 'Sound', () => { app.start(); app.setMuted(!app.audio.muted); });
   const bMouse = btn('mouse', 'Capture the mouse', () => { app.start(); if (document.pointerLockElement) document.exitPointerLock(); else if (canvas.requestPointerLock) canvas.requestPointerLock(); });
   const bLoad = btn('load', 'Load a program', () => fileInput.click());
   const bStates = btn('states', 'Save and load', () => toggleStates());
@@ -102,6 +105,7 @@ export function createUi(app, container) {
   if (o.saveStates) right.append(bStates);
   right.append(bCrt);
   if (app.input.mouseMode === 'capture') right.append(bMouse);
+  right.append(bMute);
   if (canLoad) right.append(bLoad);
   if (full && o.settings) right.append(bSettings);
   right.append(bFull);
@@ -443,6 +447,7 @@ export function createUi(app, container) {
       bCrt.classList.toggle('on', app.renderer.scanlines > 0 || app.renderer.filter.enabled);
       bMouse.classList.toggle('on', document.pointerLockElement === canvas);
       bPause.innerHTML = icon(app.paused ? 'play' : 'pause');
+      bMute.innerHTML = icon(app.audio.muted ? 'mute' : 'sound');
       bPause.title = (app.paused ? 'Resume' : 'Pause') + hk('pause');
     },
     refreshPanel() { if (!panel.hidden) buildPanel(); },

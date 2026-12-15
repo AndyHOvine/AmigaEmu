@@ -14,8 +14,8 @@
 //
 // The fixed slots, all odd (unchecked against a real machine: the HRM's figure gives their
 // count, not each position): refresh $01, $03, $05, $07; disk $09, $0B, $0D; audio $0F, $11,
-// $13, $15; sprites $17-$35 (two for each of the 8). In this stage only refresh takes them
-// (disk, audio and sprite DMA come later), and the 68000 never uses odd slots anyway.
+// $13, $15 (channels 0-3, taken when Paula's channel has asked for a word: paula.js); sprites
+// $17-$35 (two for each of the 8). The 68000 never uses odd slots; the blitter can.
 //
 // Bit planes are fetched in units of 8 colour clocks from DDFSTRT, while a unit's start is no
 // later than DDFSTOP, on lines inside the display window's vertical start and stop. In a lores
@@ -134,6 +134,8 @@ export class Agnus {
   slot(cpu) {
     const h = this.hpos;
     let used = (h & 1) === 1 && h <= 7; // refresh
+    // audio (paula.js): a channel's word in its slot ($0F, $11, $13, $15) when it has asked
+    if (h >= 0x0f && h <= 0x15 && (h & 1) && this.m.paula && this.m.paula.dmaSlot((h - 0x0f) >> 1, this.cck)) used = true;
     // bit planes
     if (this.fetching || (this.vdiw && h === this.ddfStart() && (this.dmacon & 0x300) === 0x300)) {
       if (!this.fetching) { this.fetching = true; this.unitStart = h; }

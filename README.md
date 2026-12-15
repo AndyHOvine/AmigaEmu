@@ -30,6 +30,11 @@ This is the first stage. What is there:
   at a time in the order the HRM's table gives for its channels, taking the cycles the bit
   planes, copper and refresh leave, with BLTPRI (the "blitter nasty") and without it, BBUSY and
   the BLIT interrupt.
+- Paula's sound: the four audio channels as the HRM's state machine has them, their DMA in
+  Agnus's audio slots (a word a line at most), periods, lengths, the restart at each block's
+  end and its level 4 interrupt, manual mode (AUDxDAT and an interrupt a word), ADKCON's attach
+  volume and period, stereo (channels 0 and 3 left, 1 and 2 right), the A500's filter and the
+  LED filter, played on the page through Web Audio and read by tools as samples.
 - The interrupts and DMA control (INTENA, INTREQ, DMACON, the six levels and their sources).
 - The two 8520 CIAs: their timers (continuous, one-shot, timer B counting timer A), the
   time-of-day counters (50 Hz and the lines), the interrupts, the serial port the keyboard
@@ -51,7 +56,7 @@ This is the first stage. What is there:
 - Save states: four save and load slots per game, kept in the player's browser.
 - Programs and ZIP files dropped onto the page.
 
-Not yet there (later stages): sprites, Paula's sound, the floppy drive and disk
+Not yet there (later stages): sprites, the floppy drive and disk
 images, Kickstart ROMs (AROS's or Commodore's), the 68020's own instructions and timing, AGA's
 display. Section 7 says what is approximate.
 
@@ -245,6 +250,7 @@ export default {
   touchKeys: {},            // keys the touch controls also press: { up, down, left, right, fire1, fire2 }
   gamepad: { enabled: true },
   mouse: 'capture',         // 'capture', 'absolute' or 'off'
+  audio: { volume: 0.7, muted: false },   // the sound (the toolbar's button mutes it)
   display: { aspect: '4:3', scanlines: 0, integerScale: false, smooth: false, filter: true },
   ui: { title: 'Amiga', toolbar: true, settings: true, minimal: false, clickToStart: true,
         touchControls: 'auto', allowFileDrop: true, saveStates: true },
@@ -333,6 +339,10 @@ m.cpu;                    // d[0..7], a[0..7], pc, sr, s (supervisor), vbr, cycl
 m.agnus;                  // vpos, hpos, frame, lof, dmacon, intena, intreq, the copper
 m.denise;                 // (also m.video) the picture: fb (Uint32Array, 0xAABBGGRR), width, height, lace
 m.ciaA; m.ciaB; m.keyboard;
+m.paula;                  // the sound: m.paula.state() gives each channel's state, registers, pointer,
+                          //   length counter, level and counts (fetches, words, blocks, irqs)
+m.takeAudio();            // the sound since the last call: Float32Array, stereo interleaved, -1..1, at
+                          //   m.audioRate (48000 unless set); m.paula.enabled = false makes none
 m.pixel(x, y);            // a lores pixel of the standard 320 x 256 window (y 0-511 with interlace on)
 m.pixelHires(x, y);       // a hires pixel of the standard 640-wide window
 m.screenshot();           // { width, height, rgba: Uint8Array }
@@ -446,13 +456,17 @@ mouse, dos.library's files, exec's memory, crashes, save states), `tools/test/bl
 (the blitter by pixel and by cycles: copies, shifts and masks both ways, minterms, fills,
 ECS's registers, lines in every octant against Bresenham's, each channel combination's
 cycles, refresh and the bit planes taking cycles, BLTEN, BLTPRI against a program on the CPU,
-WaitBlit and the BLIT interrupt from a program, a save state part way through) and
+WaitBlit and the BLIT interrupt from a program, a save state part way through),
+`tools/test/paula.mjs` (the sound: each channel's slot, periods, lengths, the block's restart
+and interrupt, LEN 1, periods too short for the DMA, DMA off part way, manual mode, attach
+volume and period, left and right, pitch, volume, the LED filter, level 4 from a program, a
+save state part way through) and
 `tools/test/cpu-tests.mjs` (the SingleStepTests 68000 suite, found in STEmu's
 `tools/test/downloads/` when it is beside this project, else fetched with `npm run
 fetch-tests`: about 190 MB, not part of the project). `npm run test:quick` runs 200 tests of
 each CPU file. See `tools/test/README.md`.
 
-The test programs are 68000 assembler inside `api.mjs` and `blitter.mjs`, made into hunk files with Hewco
+The test programs are 68000 assembler inside `api.mjs`, `blitter.mjs` and `paula.mjs`, made into hunk files with Hewco
 BASIC's own assembler (`tools/test/asm.mjs`), and kept in `tools/test/programs/` so the tests
 run without it.
 
@@ -460,6 +474,7 @@ run without it.
 | --- | --- |
 | `api.mjs` | 83 of 83 |
 | `blitter.mjs` | 46 of 46 |
+| `paula.mjs` | 27 of 27 |
 | SingleStepTests 68000 (124 files) | 996 321 of 1 000 060 (99.63%), as STEmu |
 
 The CPU's failures are STEmu's known ones (ASR's X and C flags, two `ASL.b` tests and one
@@ -508,12 +523,21 @@ times with the CPU stopped.
   DENISEID, Agnus ID and gb_ChipRevBits0 say AGA, so a program may choose AGA modes it can't
   show yet. The A1200's 68EC020 is AmigaEmu's 68000 core with MOVEC and the VBR; the 68020's
   other instructions are illegal.
+- **Paula's sound** follows the HRM's state machine (as Tom Harte's Clock Signal transcribes
+  its figure), a word at a time: the first word is fetched twice (Agnus's pipeline), a block's
+  restart takes AUDxLC and AUDxLEN as its last word is fetched and asks for the interrupt as the
+  next block starts to play, a word too late for its period plays the old one again. Unchecked
+  against a real machine: the colour clock of each step after a fetch, the interrupt's place in
+  the line (the CPU sees it as the event comes: at most a line late through the slots), attach
+  mode's DMA timing, the filters' shapes (one pole at 4.4 kHz on the A500 and A600, two at
+  3.3 kHz for the LED filter, none on the A1200 but the LED's), and the 8-bit DAC's levels
+  (taken as straight lines).
 - **Fast RAM** at $200000 can be added to every model (in this stage, as a Zorro II board
   would be); a real A1200 has its own fast RAM elsewhere, on a trapdoor card.
 - **No Kickstart**: Commodore's and AROS's ROMs aren't used yet; only the functions in
   section 4's table are there. A Kickstart image given to `new Amiga({ kickstart })` is
   mapped (with the overlay at 0) but untried.
-- **Not there yet**: sprites, Paula's sound and serial port, the disk drives, the real-time clock, the
+- **Not there yet**: sprites, Paula's serial port, the disk drives, the real-time clock, the
   parallel port, AGA, super-hires and ECS's other display modes (productivity, the border
   blank). The mouse has no pointer on the screen (that needs sprites).
 - **The font** in gb_DefaultFont is font8x8 (below), not Topaz.
