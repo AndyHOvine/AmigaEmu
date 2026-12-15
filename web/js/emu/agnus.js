@@ -34,8 +34,10 @@
 // COPJMP2 from that list. Registers below $40 stop it on OCS, $40-$7E unless COPCON's CDANG is
 // set (ECS and AGA: below $80 unless CDANG; with it anything): unchecked against hardware.
 //
-// The CPU's accesses to chip RAM, slow RAM and the custom registers wait for an even slot no one
-// else has (amiga.js). Fast RAM and the ROM never wait.
+// The blitter has the colour clocks (odd and even) that these leave (blitter.js), before the CPU
+// unless it has kept the CPU waiting for three and BLTPRI is clear. The CPU's accesses to chip
+// RAM, slow RAM and the custom registers wait for an even slot no one else has (amiga.js). Fast
+// RAM and the ROM never wait.
 
 export const LINE_CCK = 227;
 export const LONG_LINES = 313;
@@ -164,7 +166,9 @@ export class Agnus {
       used = true;
       this.copperStep(h);
     }
-    // (the blitter: a later stage)
+    // the blitter (blitter.js): the cycles the others leave, while DMAEN and BLTEN are on
+    const b = this.m.blitter;
+    if (b && b.busy && (this.dmacon & 0x240) === 0x240 && b.slot(used, cpu, h, (this.dmacon & 0x400) !== 0)) used = true;
     return cpu && !used && (h & 1) === 0;
   }
 

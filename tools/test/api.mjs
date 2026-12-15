@@ -787,6 +787,6 @@ ints:	ds.w	1
   check('save states: another model refused', threw);
 }
 
-tidy();
+tidy('api');
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

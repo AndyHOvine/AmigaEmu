@@ -24,6 +24,12 @@ This is the first stage. What is there:
 - Denise's display: 1 to 6 bit planes in lores, 1 to 4 in hires, Extra Half-Brite, HAM6, dual
   playfield with either in front, the scroll delays, modulos, interlace, the display window
   (with ECS's DIWHIGH), the data fetch's start and stop.
+- The blitter: area mode (every channel combination and minterm, A's masks, A and B's shifts
+  in both directions, modulos, inclusive and exclusive fill with FCI, BZERO, ECS's BLTSIZV,
+  BLTSIZH, BLTCON0L and DOFF) and line mode (all eight octants, ONEDOT, textures, XOR), a cycle
+  at a time in the order the HRM's table gives for its channels, taking the cycles the bit
+  planes, copper and refresh leave, with BLTPRI (the "blitter nasty") and without it, BBUSY and
+  the BLIT interrupt.
 - The interrupts and DMA control (INTENA, INTREQ, DMACON, the six levels and their sources).
 - The two 8520 CIAs: their timers (continuous, one-shot, timer B counting timer A), the
   time-of-day counters (50 Hz and the lines), the interrupts, the serial port the keyboard
@@ -45,7 +51,7 @@ This is the first stage. What is there:
 - Save states: four save and load slots per game, kept in the player's browser.
 - Programs and ZIP files dropped onto the page.
 
-Not yet there (later stages): the blitter, sprites, Paula's sound, the floppy drive and disk
+Not yet there (later stages): sprites, Paula's sound, the floppy drive and disk
 images, Kickstart ROMs (AROS's or Commodore's), the 68020's own instructions and timing, AGA's
 display. Section 7 says what is approximate.
 
@@ -374,8 +380,7 @@ newer than the model's), and 0 for a newer version or any other library.
   A500 and A600 MOVEC is an illegal instruction, as on a 68000: read AttnFlags first.
 - **WaitTOF** returns at the next frame's start, even with interrupts off (a real one would
   wait for ever); **Delay** waits its ticks of 1/50 s; **WaitPort** waits for a message (only
-  the WBStartup message ever comes); **WaitBlit** waits for the blitter to finish (at once
-  while there is no blitter).
+  the WBStartup message ever comes); **WaitBlit** waits for the blitter to finish.
 - **The interrupts** at $64-$7C go to the ROM's handlers: level 3 counts the vertical blanks
   and clears what was asked; level 2 reads CIA-A's ICR and answers the keyboard's handshake;
   level 6 reads CIA-B's. The other vectors go to a handler that stops the run with the
@@ -424,19 +429,24 @@ they use STEmu. What they rely on, which stays as it is:
 tests: the hunk loader, the Shell's and Workbench's starts, a whole takeover given back on each
 model and one that forgets, the copper's colours to the colour clock, every bit plane mode, the
 CPU's waits for its slots, the CIAs' timers and clocks, the keyboard's protocol, joysticks and
-mouse, dos.library's files, exec's memory, crashes, save states) and
+mouse, dos.library's files, exec's memory, crashes, save states), `tools/test/blitter.mjs`
+(the blitter by pixel and by cycles: copies, shifts and masks both ways, minterms, fills,
+ECS's registers, lines in every octant against Bresenham's, each channel combination's
+cycles, refresh and the bit planes taking cycles, BLTEN, BLTPRI against a program on the CPU,
+WaitBlit and the BLIT interrupt from a program, a save state part way through) and
 `tools/test/cpu-tests.mjs` (the SingleStepTests 68000 suite, found in STEmu's
 `tools/test/downloads/` when it is beside this project, else fetched with `npm run
 fetch-tests`: about 190 MB, not part of the project). `npm run test:quick` runs 200 tests of
 each CPU file. See `tools/test/README.md`.
 
-The test programs are 68000 assembler inside `api.mjs`, made into hunk files with Hewco
+The test programs are 68000 assembler inside `api.mjs` and `blitter.mjs`, made into hunk files with Hewco
 BASIC's own assembler (`tools/test/asm.mjs`), and kept in `tools/test/programs/` so the tests
 run without it.
 
 | Tests | Pass |
 | --- | --- |
 | `api.mjs` | 83 of 83 |
+| `blitter.mjs` | 46 of 46 |
 | SingleStepTests 68000 (124 files) | 996 321 of 1 000 060 (99.63%), as STEmu |
 
 The CPU's failures are STEmu's known ones (ASR's X and C flags, two `ASL.b` tests and one
@@ -466,6 +476,14 @@ times with the CPU stopped.
   the copper fetching again from the next even slot after it comes true, the danger bit's
   ranges (OCS: below $40 always stops it, $40-$7E unless CDANG; ECS: below $80 unless CDANG):
   from the HRM, the details of when a WAIT wakes unchecked.
+- **The blitter's timing**: each colour clock is one of its cycles, a word's cycles in the order
+  of the HRM's Table 6-2 (with D written a word behind when there are sources, the first
+  word's D cycle idle and the last D after the last word); a line takes 4 cycles a pixel
+  (C, idle, D, idle). Unchecked: the order within a word or a pixel, the cycles between
+  BLTSIZE's write and the first (none here), fill mode costing nothing more, and the "blitter
+  nasty" rule (without BLTPRI the blitter lets the CPU have an even cycle after keeping it
+  waiting for three; counted in colour clocks). In line mode the texture is read from bit 15
+  - BSH, a bit further each pixel, and every pixel's D goes to BLTCPT (unchecked).
 - **The CIAs**: an access waits for the E clock (6 to 15 CPU clocks on the 68000); a timer
   starts at once, without the real chips' couple of E clocks' delay; the serial port's output
   takes 16 of timer A's underflows a byte; counting CNT pulses counts nothing.
@@ -482,8 +500,7 @@ times with the CPU stopped.
 - **No Kickstart**: Commodore's and AROS's ROMs aren't used yet; only the functions in
   section 4's table are there. A Kickstart image given to `new Amiga({ kickstart })` is
   mapped (with the overlay at 0) but untried.
-- **Not there yet**: the blitter (writes to its registers go nowhere, BBUSY is never set),
-  sprites, Paula's sound and serial port, the disk drives, the real-time clock, the
+- **Not there yet**: sprites, Paula's sound and serial port, the disk drives, the real-time clock, the
   parallel port, AGA, super-hires and ECS's other display modes (productivity, the border
   blank). The mouse has no pointer on the screen (that needs sprites).
 - **The font** in gb_DefaultFont is font8x8 (below), not Topaz.

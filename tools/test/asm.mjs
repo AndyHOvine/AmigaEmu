@@ -134,7 +134,12 @@ export async function program(source, opts = {}) {
 }
 
 // the programs no test used in a whole run, removed
-export function tidy() {
+// the programs no test uses any more removed: each test file (owner) lists the ones it used in
+// programs/<owner>.txt, and a program in no list goes
+export function tidy(owner) {
   if (!fs.existsSync(PROGRAMS)) return;
-  for (const f of fs.readdirSync(PROGRAMS)) if (f.startsWith('prog-') && !used.has(f)) fs.rmSync(path.join(PROGRAMS, f));
+  fs.writeFileSync(path.join(PROGRAMS, `${owner}.txt`), [...used].sort().join('\n') + '\n');
+  const keep = new Set();
+  for (const f of fs.readdirSync(PROGRAMS)) if (f.endsWith('.txt')) for (const n of fs.readFileSync(path.join(PROGRAMS, f), 'utf8').split(/\r?\n/)) if (n) keep.add(n);
+  for (const f of fs.readdirSync(PROGRAMS)) if (f.startsWith('prog-') && !keep.has(f)) fs.rmSync(path.join(PROGRAMS, f));
 }

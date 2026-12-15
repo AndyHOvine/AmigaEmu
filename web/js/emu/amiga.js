@@ -2,10 +2,11 @@
 // see LICENSE.
 //
 // The machine needs no browser: tools and tests run it in Node. It ties the 68000 (cpu68k.js,
-// STEmu's) to the Amiga's memory and chips: Agnus with the copper (agnus.js), Denise
-// (denise.js), the two 8520 CIAs (cia.js) and the keyboard (keyboard.js). With no Kickstart (the
-// default) AmigaEmu's own small ROM is at $F80000 and the system a program calls is done in
-// JavaScript (os.js); a program is loaded and started as AmigaDOS would.
+// STEmu's) to the Amiga's memory and chips: Agnus with the copper (agnus.js) and the blitter
+// (blitter.js), Denise (denise.js), the two 8520 CIAs (cia.js) and the keyboard (keyboard.js).
+// With no Kickstart (the default) AmigaEmu's own small ROM is at $F80000 and the system a
+// program calls is done in JavaScript (os.js); a program is loaded and started as AmigaDOS
+// would.
 //
 // Time is the CPU's clock (7,093,790 Hz on the A500 and A600, a PAL 68000's; 14,187,580 Hz on
 // the A1200), counted in cpu.cycles; the chips' time is colour clocks, 2 (A1200: 4) CPU clocks
@@ -34,6 +35,7 @@ import { Denise, FB_W, FB_LINES, STD_X, STD_Y } from './denise.js';
 import { Cia } from './cia.js';
 import { Keyboard, KEYCODES } from './keyboard.js';
 import { NoKickstart, ROM_BASE, MEMF } from './os.js';
+import { Blitter } from './blitter.js';
 
 export const PAL_HZ = 7093790;
 export const CCK_HZ = PAL_HZ / 2;
@@ -103,7 +105,7 @@ export class Amiga {
     this.ciaA.onPortA = (pra, ddra) => { this.ovl = ddra & 1 ? pra & 1 : 1; };
     this.ciaA.onSpMode = (out) => this.keyboard.spMode(out, this.cpu.cycles);
     this.keyboard = new Keyboard(this.hz, this.ciaA, (t) => this.reschedule(t));
-    this.blitter = null; // (a later stage)
+    this.blitter = new Blitter(this);
     this.os = new NoKickstart(this);
     this.cpu.native = (op) => this.os.native(op);
     this.cpu.iack = () => -1; // (the autovectors)
@@ -156,6 +158,7 @@ export class Amiga {
 
   resetChips() {
     this.agnus.reset();
+    this.blitter.reset();
     this.denise.reset();
     this.ciaA.reset();
     this.ciaB.reset();
@@ -461,6 +464,8 @@ export class Amiga {
     let t = (ag.lineStart + LINE_CCK) * k;
     const c = ag.copperNext();
     if (c * k < t) t = c * k;
+    // (a blit running: back no later than it could end)
+    if (this.blitter.busy && (ag.dmacon & 0x240) === 0x240) t = Math.min(t, (ag.cck + this.blitter.cyclesLeft()) * k);
     return Math.min(t, this.ciaA.next, this.ciaB.next, this.keyboard.next);
   }
 
@@ -620,7 +625,7 @@ export class Amiga {
       model: this.model, chipSize: this.chipSize, slowSize: this.slowSize, fastSize: this.fastSize, kickVersion: this.kickVersion,
       cpu: this.cpu.saveState(), chip: this.chip.slice(), slow: this.slow.slice(), fast: this.fast.slice(),
       agnus: this.agnus.saveState(), denise: this.denise.saveState(), ciaA: this.ciaA.saveState(), ciaB: this.ciaB.saveState(),
-      keyboard: this.keyboard.saveState(), os: this.os.saveState(),
+      keyboard: this.keyboard.saveState(), blitter: this.blitter.saveState(), os: this.os.saveState(),
       files: [...this.files].map(([k, v]) => [k, v.slice()]),
       regs: {
         ovl: this.ovl, joyX: this.joyX.slice(), joyY: this.joyY.slice(), joyBits: this.joyBits.slice(), joyOn: this.joyOn.slice(),
@@ -642,6 +647,7 @@ export class Amiga {
     this.ciaA.loadState(s.ciaA);
     this.ciaB.loadState(s.ciaB);
     this.keyboard.loadState(s.keyboard);
+    if (s.blitter) this.blitter.loadState(s.blitter);
     this.os.loadState(s.os);
     this.files = new Map(s.files.map(([k, v]) => [k, v.slice()]));
     const { custom, ...rest } = s.regs;
