@@ -29,7 +29,7 @@
 // ROM at $F80000. Nothing else answers: reads give 0, writes go nowhere (no bus errors).
 
 import { Cpu68k } from './cpu68k.js';
-import { Agnus, LINE_CCK, REG, DMAF, INTF } from './agnus.js';
+import { Agnus, LINE_CCK, LONG_LINES, SHORT_LINES, REG, DMAF, INTF } from './agnus.js';
 import { Denise, FB_W, FB_LINES, STD_X, STD_Y } from './denise.js';
 import { Cia } from './cia.js';
 import { Keyboard, KEYCODES } from './keyboard.js';
@@ -114,6 +114,8 @@ export class Amiga {
   get time() { return this.cpu.cycles / this.hz; }
   get frames() { return this.agnus.frame; }
   get clock() { return this.hz; }
+  // the CPU clocks the frame now running takes (a long frame's 313 lines, a short one's 312)
+  get frameCycles() { return (this.agnus.lof ? LONG_LINES : SHORT_LINES) * LINE_CCK * this.k; }
 
   // the machine as switched on, the system set up and waiting for a program (the files stay)
   reset() {

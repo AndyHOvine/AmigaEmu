@@ -1,0 +1,630 @@
+// AmigaEmu: an Amiga 500, 600 or 1200 running AmigaDOS programs in the web page (from STEmu's
+// page, by HEWCO). GPL v2 or later, see LICENSE.
+//
+// The page has no sound yet (Paula comes in a later stage) and needs no Kickstart: the program
+// is loaded and started as AmigaDOS would, on AmigaEmu's own system (emu/os.js).
+
+import { Amiga, MODELS } from './emu/amiga.js';
+import { expand, pickProgram, amigaName } from './emu/media.js';
+import { Renderer, DISPLAY_DEFAULTS } from './host/renderer.js';
+import { FILTER_DEFAULTS } from './host/crtfilter.js';
+import { Input, DEFAULT_JOY_KEYS } from './host/input.js';
+import { createUi } from './host/ui.js';
+import { SaveStates } from './host/savestates.js';
+
+export const DEFAULTS = {
+  model: 'a500', // 'a500', 'a600' or 'a1200'
+  chip: null, // KB of chip RAM: 256, 512, 1024 or 2048; null for the model's own
+  slow: null, // KB of slow RAM at $C00000: 0 to 1536; null for the model's own
+  fast: null, // KB of fast RAM at $200000: 0 to 8192; null for the model's own (none)
+  workbench: false, // the program started as from the Workbench (a WBStartup message), not the Shell
+  media: {}, // { file, run, args, files: { name: url } }
+  joystick: { keys: DEFAULT_JOY_KEYS, keysOnly: false },
+  touchKeys: {}, // keys the touch controls also press: { up, down, left, right, fire1, fire2 }
+  gamepad: { enabled: true },
+  mouse: 'capture',
+  display: { ...DISPLAY_DEFAULTS },
+  ui: {
+    title: 'Amiga', toolbar: true, settings: true, minimal: false, clickToStart: true, touchControls: 'auto',
+    allowFileDrop: true, saveStates: true,
+  },
+  hotkeys: { pause: 'Shift+F11', warp: '', fullscreen: 'Shift+F12', reset: '', saveState: 'Shift+F9', loadState: 'Shift+F10' },
+  disk: true, // the files the program writes kept in the browser
+  persist: true,
+  persistShared: true,
+  urlParams: true,
+};
+
+const PREF_KEYS = ['aspect', 'scanlines', 'integerScale', 'smooth', 'filter', 'joyKeys', 'model', 'chip', 'slow', 'fast', 'workbench', 'mouse'];
+const SHARED_PREF_KEYS = ['aspect', 'scanlines', 'integerScale', 'smooth', 'filter'];
+const SHARED_PREFS_KEY = 'amigaemu:shared';
+const DISK_PREFIX = 'amigaemu:disk:';
+
+function merge(base, over) {
+  const out = Array.isArray(base) ? base.slice() : { ...base };
+  for (const [k, v] of Object.entries(over || {})) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && !ArrayBuffer.isView(v) && base && typeof base[k] === 'object' && base[k] !== null && !Array.isArray(base[k])) {
+      out[k] = merge(base[k], v);
+    } else if (v !== undefined) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+async function fetchBytes(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Could not load ${url} (${res.status})`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+function fingerprint(bytes) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 0x01000193);
+  return (h >>> 0).toString(16).padStart(8, '0') + bytes.length.toString(16);
+}
+
+function fileName(url) {
+  return decodeURIComponent(String(url).split(/[?#]/)[0].split('/').pop());
+}
+
+function toBase64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+function fromBase64(text) {
+  return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+}
+
+// a ZIP of files (stored, not compressed): for downloading the saved files
+function zipFiles(files) {
+  const crcTable = new Int32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c; });
+  const crc32 = (b) => { let c = -1; for (let i = 0; i < b.length; i++) c = crcTable[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; };
+  const parts = [], central = [];
+  let offset = 0;
+  for (const [name, data] of files) {
+    const n = new TextEncoder().encode(name);
+    const crc = crc32(data);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true); local.setUint16(4, 20, true); local.setUint32(14, crc, true);
+    local.setUint32(18, data.length, true); local.setUint32(22, data.length, true); local.setUint16(26, n.length, true);
+    parts.push(new Uint8Array(local.buffer), n, data);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint32(16, crc, true);
+    c.setUint32(20, data.length, true); c.setUint32(24, data.length, true); c.setUint16(28, n.length, true); c.setUint32(42, offset, true);
+    central.push(new Uint8Array(c.buffer), n);
+    offset += 30 + n.length + data.length;
+  }
+  const size = central.reduce((s, p) => s + p.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, size, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)]);
+}
+
+const NOTHING = 'No program: drop an Amiga program (an AmigaDOS executable) or a ZIP of a game here';
+
+const flag = (v) => !['0', 'false', 'no', 'off'].includes(String(v).toLowerCase());
+const kbOrNull = (v) => (v === null || v === undefined || v === '' || Number(v) < 0 ? null : Number(v) | 0);
+
+function urlOptions() {
+  const p = new URLSearchParams(location.search);
+  const o = {};
+  const media = {};
+  if (p.has('file')) media.file = p.get('file');
+  if (p.has('run')) media.run = p.get('run');
+  if (p.has('args')) media.args = p.get('args');
+  if (Object.keys(media).length) o.media = media;
+  if (p.has('model')) o.model = p.get('model');
+  for (const k of ['chip', 'slow', 'fast']) if (p.has(k)) o[k] = kbOrNull(p.get(k));
+  if (p.has('workbench')) o.workbench = flag(p.get('workbench'));
+  if (p.has('mouse')) o.mouse = p.get('mouse');
+  const display = {};
+  if (p.has('aspect')) display.aspect = p.get('aspect');
+  if (p.has('scanlines')) display.scanlines = Number(p.get('scanlines')) || 0;
+  if (p.has('integer')) display.integerScale = flag(p.get('integer'));
+  if (p.has('filter')) display.filter = flag(p.get('filter'));
+  if (Object.keys(display).length) o.display = display;
+  const ui = {};
+  if (p.has('title')) ui.title = p.get('title');
+  if (p.has('minimal')) ui.minimal = flag(p.get('minimal'));
+  if (p.has('touch')) ui.touchControls = p.get('touch') === 'auto' ? 'auto' : flag(p.get('touch'));
+  if (Object.keys(ui).length) o.ui = ui;
+  return o;
+}
+
+export class AmigaEmu {
+  static async create(container, options = {}) {
+    const p = new AmigaEmu(container, options);
+    await p.init();
+    return p;
+  }
+
+  constructor(container, options = {}) {
+    let opts = merge(DEFAULTS, options);
+    if (opts.urlParams) {
+      const fromUrl = urlOptions();
+      opts = merge(opts, fromUrl);
+      if (fromUrl.media) opts.media = { ...opts.media, ...fromUrl.media };
+    }
+    this.opts = opts;
+    this.container = container;
+    this.prefsKey = 'amigaemu:' + location.pathname;
+    this.prefs = this.loadPrefs();
+    this.paused = false;
+    this.warp = false;
+    this.started = false;
+    this.media = { files: [], program: null, args: opts.media.args || '' };
+    this.gameId = null;
+    this.machine = null;
+    this.states = new SaveStates();
+    this.quickSlot = 1;
+    this.listeners = {};
+    this.modelChoice = MODELS[this.pref('model', opts.model)] ? this.pref('model', opts.model) : 'a500';
+    // each null for the model's own
+    this.memory = {
+      chip: kbOrNull(this.pref('chip', opts.chip)) || null,
+      slow: kbOrNull(this.pref('slow', opts.slow)),
+      fast: kbOrNull(this.pref('fast', opts.fast)),
+    };
+    this.workbench = !!this.pref('workbench', opts.workbench);
+    this.diskDirty = new Set();
+    this.acc = 0;
+    this.lastTime = 0;
+  }
+
+  isShared(key) { return this.opts.persistShared && SHARED_PREF_KEYS.includes(key); }
+
+  loadPrefs() {
+    if (!this.opts.persist) return {};
+    const read = (k) => { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch { return {}; } };
+    const page = read(this.prefsKey), shared = read(SHARED_PREFS_KEY);
+    const prefs = {};
+    for (const [k, v] of Object.entries(page)) if (!this.isShared(k)) prefs[k] = v;
+    for (const [k, v] of Object.entries(shared)) if (this.isShared(k)) prefs[k] = v;
+    return prefs;
+  }
+
+  savePref(key, value) {
+    this.prefs[key] = value;
+    if (!this.opts.persist) return;
+    const store = this.isShared(key) ? SHARED_PREFS_KEY : this.prefsKey;
+    try {
+      const saved = JSON.parse(localStorage.getItem(store)) || {};
+      if (value === undefined) delete saved[key]; else saved[key] = value;
+      localStorage.setItem(store, JSON.stringify(saved));
+    } catch { }
+  }
+
+  pref(key, fallback) {
+    return PREF_KEYS.includes(key) && this.prefs[key] !== undefined ? this.prefs[key] : fallback;
+  }
+
+  async init() {
+    const o = this.opts;
+    this.input = new Input({
+      joyKeys: this.pref('joyKeys', o.joystick.keys),
+      joyKeysOnly: o.joystick.keysOnly,
+      gamepad: o.gamepad.enabled,
+      mouse: this.pref('mouse', o.mouse),
+    });
+    this.ui = createUi(this, this.container);
+    this.ui.message('Loading…');
+    this.renderer = new Renderer(this.ui.canvas);
+    this.renderer.configure({
+      aspect: this.pref('aspect', o.display.aspect),
+      scanlines: this.pref('scanlines', o.display.scanlines),
+      integerScale: this.pref('integerScale', o.display.integerScale),
+      smooth: this.pref('smooth', o.display.smooth),
+      // the page's CRT filter (true, false or settings), with what the player changed on top
+      filter: {
+        ...FILTER_DEFAULTS,
+        ...(typeof o.display.filter === 'object' ? o.display.filter : { enabled: !!o.display.filter }),
+        ...(this.pref('filter', null) || {}),
+      },
+    });
+    this.setupHotkeys();
+
+    try {
+      await this.loadConfiguredMedia();
+    } catch (e) {
+      console.error(e);
+      this.ui.message(String(e.message || e), 6000);
+    }
+    this.boot();
+
+    this.input.attach(window);
+    this.input.attachMouse(this.ui.canvas, this.renderer);
+    this.ui.attachInput();
+    this.ui.resize();
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.saveDisk(); else this.lastTime = 0;
+    });
+    window.addEventListener('pagehide', () => this.saveDisk());
+    this.diskTimer = setInterval(() => this.saveDisk(), 3000);
+
+    if (!o.ui.clickToStart) this.start();
+    else this.ui.showStart();
+    if (!this.media.program) this.ui.message(NOTHING, 0);
+    this.loop = this.loop.bind(this);
+    requestAnimationFrame(this.loop);
+  }
+
+  setupHotkeys() {
+    const h = this.opts.hotkeys, hk = this.input.hotkeys;
+    const minimal = this.opts.ui.minimal;
+    if (h.pause) hk[h.pause] = () => this.pause(!this.paused);
+    if (h.warp && !minimal) hk[h.warp] = () => this.setWarp(!this.warp);
+    if (h.fullscreen) hk[h.fullscreen] = () => this.ui.toggleFullscreen();
+    if (h.reset && !minimal) hk[h.reset] = () => this.reset();
+    if (this.opts.ui.saveStates) {
+      if (h.saveState) hk[h.saveState] = () => this.saveState(this.quickSlot);
+      if (h.loadState) hk[h.loadState] = () => this.loadState(this.quickSlot);
+    }
+  }
+
+  start() {
+    if (this.started) return;
+    this.started = true;
+    this.ui.hideStart();
+  }
+
+  // ---------------------------------------------------------------- the program
+  // called once at the start to load the config's media; a host may replace it (Hewco's
+  // panel puts its own program in with addFile)
+  async loadConfiguredMedia() {
+    const m = this.opts.media || {};
+    if (m.file) await this.addFile(fileName(m.file), await fetchBytes(m.file));
+    for (const [name, u] of Object.entries(m.files || {})) await this.addFile(name, await fetchBytes(u), 'file');
+  }
+
+  // a file for the next start: a program ('program'), a ZIP of a game's files (all onto the
+  // program's drive, the program chosen among them), or ('file') a data file for the drive.
+  // Returns the kinds added.
+  async addFile(name, bytes, type) {
+    bytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    let items;
+    if (type === 'program' || type === 'file') items = [{ name: amigaName(name.split(/[\\/]/).pop()), type, data: bytes }];
+    else items = await expand(name, bytes);
+    const program = pickProgram(items, this.opts.media.run);
+    if (program) {
+      this.media.files = items;
+      this.media.program = program;
+      this.gameId = fingerprint(items.find((f) => f.name === program).data);
+      return ['program'];
+    }
+    for (const it of items) {
+      this.media.files = this.media.files.filter((f) => f.name !== it.name);
+      this.media.files.push(it);
+    }
+    return items.length ? ['file'] : [];
+  }
+
+  // a file the player chose or dropped: a program or a ZIP starts at once; another file goes
+  // onto the drive and the program starts again
+  async loadFile(file) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    this.saveDisk();
+    const added = await this.addFile(file.name, bytes);
+    if (!added.length) { this.ui.message(`Nothing to use in ${file.name}`, 4000); return; }
+    this.boot();
+    this.ui.message(added.includes('program') ? `Loaded ${this.media.program}` : `${file.name} is on the drive`, 2500);
+    this.start();
+  }
+
+  get program() { return this.media.program; }
+
+  // a machine made afresh with the program in, as just switched on
+  boot() {
+    this.saveDisk();
+    const m = this.freshMachine(this.machineOptions());
+    // (the new machine is emu.machine before the program goes in, so a host that wraps
+    // Amiga.prototype.loadHunk finds it there)
+    this.machine = m;
+    m.files.clear();
+    for (const f of this.media.files) m.files.set(f.name, f.data.slice());
+    this.loadDisk(m);
+    this.watchWrites(m);
+    m.onExit = (code) => {
+      this.saveDisk();
+      this.ui.message(m.error ? `Stopped: ${m.error}` : m.exitCheck ? `The program ended (exit code ${code}), but it left ${m.exitCheck}` : `The program ended (exit code ${code})`, m.exitCheck ? 8000 : 4000);
+      this.ui.refreshPanel();
+    };
+    if (this.media.program) {
+      try {
+        m.loadHunk(m.files.get(this.media.program), { args: this.media.args, name: this.media.program.split('/').pop(), workbench: this.workbench });
+      } catch (e) {
+        console.error(e);
+        this.ui.message(String(e.message || e), 6000);
+      }
+    }
+    this.input.setMachine(m);
+    this.lastTime = 0;
+    this.acc = 0;
+    this.ui.update();
+    this.ui.refreshPanel();
+    this.redraw();
+    this.emit('boot', m);
+    return true;
+  }
+
+  machineOptions() {
+    const o = { model: this.modelChoice };
+    for (const k of ['chip', 'slow', 'fast']) if (this.memory[k] !== null) o[k] = this.memory[k];
+    return o;
+  }
+
+  // the files the program writes, kept for saveDisk
+  watchWrites(m) {
+    m.onFileWrite = (name) => this.diskDirty.add(name);
+  }
+
+  // the Amiga as just switched on: the one there is, set up again
+  freshMachine(opts) {
+    const m = this.machine;
+    if (m) {
+      m.onExit = m.onConsole = m.onFileWrite = null;
+      m.configure(opts);
+      return m;
+    }
+    return new Amiga(opts);
+  }
+
+  reset() {
+    this.boot();
+    this.ui.message('Reset', 1200);
+  }
+
+  unload() {
+    this.saveDisk();
+    this.media = { files: [], program: null, args: '' };
+    this.gameId = null;
+    this.boot();
+    this.ui.message(NOTHING, 0);
+  }
+
+  // the model or its memory changed: the machine switched on again (null: the model's own)
+  setMachine({ model, chip, slow, fast } = {}) {
+    if (model !== undefined && MODELS[model]) { this.modelChoice = model; this.savePref('model', model === this.opts.model ? undefined : model); }
+    for (const [k, v] of Object.entries({ chip, slow, fast })) {
+      if (v === undefined) continue;
+      this.memory[k] = k === 'chip' ? kbOrNull(v) || null : kbOrNull(v);
+      this.savePref(k, this.memory[k] === kbOrNull(this.opts[k]) ? undefined : this.memory[k]);
+    }
+    this.boot();
+    const m = this.machine;
+    const mem = (b) => (b >= 1024 * 1024 ? b / 1024 / 1024 + ' MB' : b / 1024 + 'K');
+    this.ui.message(`${m.spec.name}, ${mem(m.chipSize)} chip${m.slowSize ? ', ' + mem(m.slowSize) + ' slow' : ''}${m.fastSize ? ', ' + mem(m.fastSize) + ' fast' : ''}`, 1800);
+  }
+
+  setWorkbench(on) {
+    this.workbench = !!on;
+    this.savePref('workbench', this.workbench === !!this.opts.workbench ? undefined : this.workbench);
+    this.boot();
+  }
+
+  // ---------------------------------------------------------------- the drive in the browser
+  get diskKey() { return this.opts.disk && this.gameId ? DISK_PREFIX + this.gameId : null; }
+
+  readDisk() {
+    try { return JSON.parse(localStorage.getItem(this.diskKey)) || {}; } catch { return {}; }
+  }
+
+  loadDisk(m) {
+    if (!this.diskKey) return;
+    for (const [name, b64] of Object.entries(this.readDisk())) {
+      if (b64 === null) m.files.delete(name); else m.files.set(name, fromBase64(b64));
+    }
+  }
+
+  // the files the program wrote, into the browser (a deleted file is remembered as gone)
+  saveDisk() {
+    const m = this.machine;
+    if (!m || !this.diskKey || !this.diskDirty.size) return;
+    const saved = this.readDisk();
+    for (const name of this.diskDirty) {
+      const f = m.files.get(name);
+      saved[name] = f ? toBase64(f) : null;
+    }
+    try {
+      localStorage.setItem(this.diskKey, JSON.stringify(saved));
+      this.diskDirty.clear();
+    } catch (e) { console.warn('Could not keep the saved files', e); }
+  }
+
+  savedFileNames() {
+    if (!this.diskKey) return [];
+    this.saveDisk();
+    return Object.entries(this.readDisk()).filter(([, v]) => v !== null).map(([k]) => k);
+  }
+
+  downloadSavedFiles() {
+    const names = this.savedFileNames();
+    if (!names.length) return;
+    const saved = this.readDisk();
+    const one = names.length === 1;
+    const blob = one ? new Blob([fromBase64(saved[names[0]])]) : zipFiles(names.map((n) => [n, fromBase64(saved[n])]));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = one ? names[0].split('/').pop() : (this.media.program || 'game').split('/').pop().replace(/\..*$/, '').toLowerCase() + '-saves.zip';
+    document.body.append(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+
+  eraseSavedFiles() {
+    if (this.diskKey) try { localStorage.removeItem(this.diskKey); } catch { }
+    this.diskDirty.clear();
+    this.boot();
+  }
+
+  // ---------------------------------------------------------------- settings
+  setWarp(on) {
+    this.warp = !!on;
+    this.ui.message(on ? 'Warp ON' : 'Warp OFF', 1200);
+    this.ui.update();
+  }
+
+  setDisplay(opts) {
+    this.renderer.configure(opts);
+    for (const k of ['aspect', 'scanlines', 'integerScale', 'smooth']) if (opts[k] !== undefined) this.savePref(k, this.renderer[k]);
+    // Only the filter's settings the player changed are kept, so another game's own look (from
+    // its config) stays its own.
+    if (opts.filter !== undefined) {
+      this.savePref('filter', { ...(this.prefs.filter || {}), ...(typeof opts.filter === 'object' ? opts.filter : { enabled: !!opts.filter }) });
+    }
+    this.ui.update();
+    this.redraw();
+  }
+
+  setMouseMode(mode) {
+    this.input.mouseMode = ['capture', 'absolute', 'off'].includes(mode) ? mode : 'capture';
+    this.savePref('mouse', this.input.mouseMode);
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  setJoyKey(button, code, slot = 0) {
+    const map = {};
+    for (const [b, codes] of Object.entries(this.input.joyConfig)) map[b] = [].concat(codes || []).filter((c) => c && c !== code);
+    const pair = [].concat(this.input.joyConfig[button] || []).slice(0, 2);
+    pair[slot] = code;
+    map[button] = pair.filter(Boolean);
+    this.input.setJoyKeys(map);
+    this.savePref('joyKeys', map);
+  }
+
+  resetJoyKeys() {
+    this.input.setJoyKeys(this.opts.joystick.keys);
+    this.savePref('joyKeys', undefined);
+  }
+
+  // the touch controls' keys going down and up as their joystick bits change
+  touchKeys(bits, last) {
+    const keys = this.opts.touchKeys || {};
+    const names = { 1: 'up', 2: 'down', 4: 'left', 8: 'right', 16: 'fire1', 32: 'fire2' };
+    for (const [bit, name] of Object.entries(names)) {
+      const b = Number(bit), code = keys[name];
+      if (!code || !this.machine) continue;
+      if ((bits & b) && !(last & b)) this.machine.key(code, true);
+      if (!(bits & b) && (last & b)) this.machine.key(code, false);
+    }
+  }
+
+  pause(p = true) {
+    this.paused = !!p;
+    if (!this.paused) this.lastTime = 0;
+    this.ui.update();
+  }
+
+  on(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  emit(ev, ...args) { for (const fn of this.listeners[ev] || []) fn(...args); }
+
+  // ---------------------------------------------------------------- save states
+  stateId() { return this.gameId || 'none'; }
+
+  listStates() { return this.states.list(this.stateId()); }
+
+  async saveState(slot) {
+    if (!this.media.program) { this.ui.message('No program to save', 1500); return; }
+    try {
+      const state = this.machine.saveState();
+      await this.states.save(this.stateId(), slot, { time: Date.now(), thumb: this.thumbnail() }, state);
+      this.quickSlot = slot;
+      this.ui.message(`Saved to slot ${slot}`, 1500);
+    } catch (e) {
+      console.error(e);
+      this.ui.message(`Could not save: ${e.message || e}`, 4000);
+    }
+    this.ui.refreshStates();
+  }
+
+  async loadState(slot) {
+    try {
+      const state = await this.states.load(this.stateId(), slot);
+      if (!state) { this.ui.message(`Slot ${slot} is empty`, 1500); return false; }
+      this.restoreState(state);
+      this.quickSlot = slot;
+      this.ui.message(`Loaded slot ${slot}`, 1500);
+      return true;
+    } catch (e) {
+      console.error(e);
+      this.ui.message(`Could not load: ${e.message || e}`, 4000);
+      return false;
+    } finally {
+      this.ui.refreshStates();
+    }
+  }
+
+  async deleteState(slot) {
+    try { await this.states.remove(this.stateId(), slot); } catch (e) { console.error(e); }
+    this.ui.refreshStates();
+  }
+
+  restoreState(state) {
+    this.saveDisk();
+    const m = this.freshMachine({ model: state.model, chip: state.chipSize / 1024, slow: state.slowSize / 1024, fast: state.fastSize / 1024, kickstart: state.kickVersion });
+    // (a state that won't go in: the program started again, not left half-loaded)
+    try { m.loadState(state); } catch (e) { this.boot(); throw e; }
+    this.machine = m;
+    this.watchWrites(m);
+    this.input.setMachine(m);
+    this.lastTime = 0;
+    this.acc = 0;
+    this.redraw();
+    this.ui.update();
+    this.ui.refreshPanel();
+    this.emit('boot', m);
+  }
+
+  thumbnail() {
+    const v = this.machine.video;
+    const src = document.createElement('canvas');
+    src.width = v.width; src.height = v.height;
+    const img = src.getContext('2d').createImageData(v.width, v.height);
+    new Uint32Array(img.data.buffer).set(v.fb.subarray(0, v.width * v.height));
+    src.getContext('2d').putImageData(img, 0, 0);
+    const out = document.createElement('canvas');
+    out.width = 320; out.height = 240;
+    out.getContext('2d').drawImage(src, 0, 0, 320, 240);
+    return out.toDataURL('image/png');
+  }
+
+  // ---------------------------------------------------------------- running
+  redraw() {
+    if (this.renderer && this.machine) this.renderer.draw(this.machine.video);
+  }
+
+  loop(now) {
+    requestAnimationFrame(this.loop);
+    const m = this.machine;
+    if (!m || this.paused || document.hidden) return;
+    this.input.pollGamepads();
+    if (!this.lastTime) this.lastTime = now;
+    const dt = Math.min(now - this.lastTime, 100);
+    this.lastTime = now;
+    const frameMs = m.frameCycles / m.clock * 1000;
+    let ran = 0;
+    if (this.warp) {
+      const t0 = performance.now();
+      do { m.runFrame(); ran++; } while (performance.now() - t0 < 14);
+      this.acc = 0;
+    } else {
+      this.acc += dt;
+      while (this.acc >= frameMs && ran < 4) {
+        m.runFrame();
+        this.acc -= frameMs;
+        ran++;
+      }
+      if (ran === 4) this.acc = 0;
+    }
+    if (ran) {
+      this.renderer.draw(m.video);
+      this.ui.tick(this.warp);
+    }
+  }
+}
+
+export { MODELS };
+export default AmigaEmu;

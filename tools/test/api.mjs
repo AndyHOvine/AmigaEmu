@@ -12,7 +12,7 @@ import { program, tidy } from './asm.mjs';
 
 let passed = 0, failed = 0;
 const check = (name, ok, detail = '') => {
-  if (ok) passed++;
+  if (ok) { passed++; if (process.env.VERBOSE) console.log(`ok   ${name}${detail ? ': ' + detail : ''}`); }
   else { failed++; console.log(`FAIL ${name}${detail ? ': ' + detail : ''}`); }
 };
 const hex = (v, n = 8) => '$' + (v >>> 0).toString(16).toUpperCase().padStart(n, '0');
