@@ -1,0 +1,18 @@
+{
+  "name": "amigaemu",
+  "version": "0.1.0",
+  "description": "Commodore Amiga 500, 600 and 1200 running AmigaDOS programs, for the web browser",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node tools/serve.mjs",
+    "build": "node tools/build.mjs",
+    "test": "node tools/test/run-all.mjs",
+    "test:quick": "node tools/test/run-all.mjs --quick",
+    "test:cpu": "node tools/test/cpu-tests.mjs",
+    "fetch-tests": "node tools/test/fetch-cpu-tests.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
