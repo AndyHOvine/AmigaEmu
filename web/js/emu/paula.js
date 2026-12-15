@@ -165,7 +165,8 @@ export class Paula {
   // channel n's slot at colour clock cck: true if it took the slot for a word
   dmaSlot(n, cck) {
     const c = this.ch[n];
-    if (!c.req) return false;
+    // (Paula brought up to the slot first: a word it asks for by now is fetched now)
+    if (c.state === S_IDLE) return false;
     this.sync(cck);
     if (!c.req || !this.dmaOn(n)) return false;
     if (c.restart) { c.pt = c.lc; c.restart = false; }
