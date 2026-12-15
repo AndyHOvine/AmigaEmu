@@ -15,7 +15,8 @@
 // The fixed slots, all odd (unchecked against a real machine: the HRM's figure gives their
 // count, not each position): refresh $01, $03, $05, $07; disk $09, $0B, $0D; audio $0F, $11,
 // $13, $15 (channels 0-3, taken when Paula's channel has asked for a word: paula.js); sprites
-// $17-$35 (two for each of the 8). The 68000 never uses odd slots; the blitter can.
+// $17-$35 (two for each of the 8, taken while the sprite's DMA fetches: sprites.js). The 68000
+// never uses odd slots; the blitter can.
 //
 // Bit planes are fetched in units of 8 colour clocks from DDFSTRT, while a unit's start is no
 // later than DDFSTOP, on lines inside the display window's vertical start and stop. In a lores
@@ -160,6 +161,8 @@ export class Agnus {
         }
       }
     }
+    // sprites (sprites.js): two slots a sprite, $17-$35, while DMAEN and SPREN are on
+    if ((h & 1) && h >= 0x17 && h <= 0x35 && (this.dmacon & 0x220) === 0x220 && this.m.sprites && this.m.sprites.dma(h, this.vpos, used)) used = true;
     // the copper
     const cop = this.cop;
     if (cop.state === C_WAIT) {

@@ -3,7 +3,7 @@
 //
 // The machine needs no browser: tools and tests run it in Node. It ties the 68000 (cpu68k.js,
 // STEmu's) to the Amiga's memory and chips: Agnus with the copper (agnus.js) and the blitter
-// (blitter.js), Denise (denise.js), the two 8520 CIAs (cia.js) and the keyboard (keyboard.js).
+// (blitter.js), the sprites (sprites.js), Denise (denise.js), the two 8520 CIAs (cia.js) and the keyboard (keyboard.js).
 // With no Kickstart (the default) AmigaEmu's own small ROM is at $F80000 and the system a
 // program calls is done in JavaScript (os.js); a program is loaded and started as AmigaDOS
 // would.
@@ -36,6 +36,7 @@ import { Cia } from './cia.js';
 import { Keyboard, KEYCODES } from './keyboard.js';
 import { NoKickstart, ROM_BASE, MEMF } from './os.js';
 import { Blitter } from './blitter.js';
+import { Sprites } from './sprites.js';
 import { Paula } from './paula.js';
 
 export const PAL_HZ = 7093790;
@@ -107,6 +108,7 @@ export class Amiga {
     this.ciaA.onSpMode = (out) => this.keyboard.spMode(out, this.cpu.cycles);
     this.keyboard = new Keyboard(this.hz, this.ciaA, (t) => this.reschedule(t));
     this.blitter = new Blitter(this);
+    this.sprites = new Sprites(this);
     this.paula = new Paula(this, this.audioRate || 48000);
     this.os = new NoKickstart(this);
     this.cpu.native = (op) => this.os.native(op);
@@ -161,6 +163,7 @@ export class Amiga {
   resetChips() {
     this.agnus.reset();
     this.blitter.reset();
+    this.sprites.reset();
     this.denise.reset();
     this.ciaA.reset();
     this.ciaB.reset();
@@ -328,6 +331,7 @@ export class Amiga {
       case 0x018: return 0x3000; // SERDATR: the transmitter empty
       case 0x01c: return ag.intena;
       case 0x01e: return ag.intreq;
+      case 0x00e: return this.sprites.readClx();
       case 0x07c: return this.spec.deniseId;
       case 0x088: ag.copperJump(1); return 0;
       case 0x08a: ag.copperJump(2); return 0;
@@ -350,11 +354,13 @@ export class Amiga {
       return;
     }
     if (reg >= 0x110 && reg < 0x11c) { de.bpldat(((reg - 0x110) >> 1) + 1, v, h); return; }
+    if (reg >= 0x120 && reg < 0x180) { if (reg < 0x140) this.sprites.writePt(reg, v); else this.sprites.write(reg, v, h); return; }
     if (reg >= 0x040 && reg < 0x080) { if (this.blitter) this.blitter.write(reg, v); return; }
     if (reg >= 0x0a0 && reg < 0x0e0) { this.paula.write(reg, v); return; }
     switch (reg) {
       case 0x02a: ag.lof = (v >> 15) & 1; return;
       case 0x02e: ag.copcon = v; return;
+      case 0x098: this.sprites.clxcon = v; return;
       case 0x034: this.potgo = v; return;
       case 0x036: for (let p = 0; p < 2; p++) { this.joyX[p] = (this.joyX[p] & 3) | (v & 0xfc); this.joyY[p] = (this.joyY[p] & 3) | ((v >> 8) & 0xfc); } return;
       case 0x080: ag.cop1lc = ((v & 0x1f) << 16) | (ag.cop1lc & 0xffff); return;
@@ -548,6 +554,7 @@ export class Amiga {
 
   customPeek(reg) {
     if (reg === 0x088 || reg === 0x08a) return 0;
+    if (reg === 0x00e) return this.sprites.peekClx();
     if (reg === 0x002 || reg === 0x004 || reg === 0x006 || reg === 0x00a || reg === 0x00c || reg === 0x010 || reg === 0x016 || reg === 0x018 || reg === 0x01c || reg === 0x01e || reg === 0x07c) return this.customRead(reg);
     return this.custom[reg >> 1];
   }
@@ -641,7 +648,7 @@ export class Amiga {
       model: this.model, chipSize: this.chipSize, slowSize: this.slowSize, fastSize: this.fastSize, kickVersion: this.kickVersion,
       cpu: this.cpu.saveState(), chip: this.chip.slice(), slow: this.slow.slice(), fast: this.fast.slice(),
       agnus: this.agnus.saveState(), denise: this.denise.saveState(), ciaA: this.ciaA.saveState(), ciaB: this.ciaB.saveState(),
-      keyboard: this.keyboard.saveState(), blitter: this.blitter.saveState(), os: this.os.saveState(), paula: this.paula.saveState(),
+      keyboard: this.keyboard.saveState(), blitter: this.blitter.saveState(), os: this.os.saveState(), sprites: this.sprites.saveState(), paula: this.paula.saveState(),
       files: [...this.files].map(([k, v]) => [k, v.slice()]),
       regs: {
         ovl: this.ovl, joyX: this.joyX.slice(), joyY: this.joyY.slice(), joyBits: this.joyBits.slice(), joyOn: this.joyOn.slice(),
@@ -664,6 +671,7 @@ export class Amiga {
     this.ciaB.loadState(s.ciaB);
     this.keyboard.loadState(s.keyboard);
     if (s.blitter) this.blitter.loadState(s.blitter);
+    this.sprites.loadState(s.sprites);
     if (s.paula) this.paula.loadState(s.paula);
     this.os.loadState(s.os);
     this.files = new Map(s.files.map(([k, v]) => [k, v.slice()]));

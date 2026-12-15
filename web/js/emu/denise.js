@@ -27,7 +27,8 @@
 // lores positions h $49 to $1D9 (400 lores pixels), and lines (vpos) 26 to 312. The standard
 // 320 x 256 window (DIWSTRT $2C81, DIWSTOP $2CC1) is at x 112-751 (lores 56-375) and y 18-273.
 // While interlace is on the frame is 800 x 574: the long frame's lines on even rows, the short
-// frame's on odd. Sprites, super-hires and AGA come in later stages (draw() is where they go).
+// frame's on odd. The sprites are sprites.js's, mixed in by draw(); super-hires and AGA come in
+// later stages.
 
 export const FB_W = 800;
 export const FB_LINES = 287;
@@ -111,6 +112,7 @@ export class Denise {
       diwhigh: this.diwhigh, diwHighOn: this.diwHighOn,
     };
     this.log.length = 0;
+    if (this.m.sprites) this.m.sprites.startLine();
   }
 
   endLine(vpos, vdiw) {
@@ -134,6 +136,9 @@ export class Denise {
   draw(at, vdiw) {
     const fb = this.fb, pix = this.pix, log = this.log, rgb = this.rgb;
     const st = this.start;
+    // the sprites' pixels on this line (sprites.js): mixed in below where the window is open
+    const spr = this.m.sprites;
+    const sprOn = spr ? spr.render() : false;
     pix.fill(0);
     // the planes' pixels, from the loads
     if (vdiw) {
@@ -218,6 +223,7 @@ export class Denise {
         if (q < 32) c = pal[q];
         else c = (pal[q - 32] >> 1) & 0x777; // Extra Half-Brite
       }
+      if (sprOn || (spr && !(spr.clxdat & 1))) c = spr.mix(x, p, n, (con0 & 0x400) !== 0 && !(con0 & 0x800), con2, pal, c);
       fb[at + x] = rgb[c];
     }
   }

@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const quick = process.argv.includes('--quick');
-const tests = [['api.mjs'], ['blitter.mjs'], ['paula.mjs'], ['cpu-tests.mjs', '--show', '0', ...(quick ? ['--quick'] : [])]];
+const tests = [['api.mjs'], ['blitter.mjs'], ['sprites.mjs'], ['paula.mjs'], ['cpu-tests.mjs', '--show', '0', ...(quick ? ['--quick'] : [])]];
 let failed = 0;
 for (const [t, ...args] of tests) {
   const file = fileURLToPath(new URL(t, import.meta.url));

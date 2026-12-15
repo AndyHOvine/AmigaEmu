@@ -56,7 +56,7 @@ This is the first stage. What is there:
 - Save states: four save and load slots per game, kept in the player's browser.
 - Programs and ZIP files dropped onto the page.
 
-Not yet there (later stages): sprites, the floppy drive and disk
+Not yet there (later stages): the floppy drive and disk
 images, Kickstart ROMs (AROS's or Commodore's), the 68020's own instructions and timing, AGA's
 display. Section 7 says what is approximate.
 
@@ -452,7 +452,10 @@ they use STEmu. What they rely on, which stays as it is:
 tests: the hunk loader, the Shell's and Workbench's starts, a whole takeover given back on each
 model and one that forgets, the copper's colours to the colour clock, every bit plane mode, the
 CPU's waits for its slots, the CIAs' timers and clocks, the keyboard's protocol, joysticks and
-mouse, dos.library's files, exec's memory, crashes, save states), `tools/test/blitter.mjs`
+mouse, dos.library's files, exec's memory, crashes, save states), `tools/test/sprites.mjs`
+(the hardware sprites: DMA lists and the chain down the screen, pixels against a model,
+attached pairs, priorities against one and two playfields, CLXDAT and CLXCON, manual mode,
+hires, the DMA's slots, a save state), `tools/test/blitter.mjs`
 (the blitter by pixel and by cycles: copies, shifts and masks both ways, minterms, fills,
 ECS's registers, lines in every octant against Bresenham's, each channel combination's
 cycles, refresh and the bit planes taking cycles, BLTEN, BLTPRI against a program on the CPU,
@@ -474,6 +477,7 @@ run without it.
 | --- | --- |
 | `api.mjs` | 83 of 83 |
 | `blitter.mjs` | 46 of 46 |
+| `sprites.mjs` | 34 of 34 |
 | `paula.mjs` | 27 of 27 |
 | SingleStepTests 68000 (124 files) | 996 321 of 1 000 060 (99.63%), as STEmu |
 
@@ -537,9 +541,14 @@ times with the CPU stopped.
 - **No Kickstart**: Commodore's and AROS's ROMs aren't used yet; only the functions in
   section 4's table are there. A Kickstart image given to `new Amiga({ kickstart })` is
   mapped (with the overlay at 0) but untried.
-- **Not there yet**: sprites, Paula's serial port, the disk drives, the real-time clock, the
+- **Not there yet**: Paula's serial port, the disk drives, the real-time clock, the
   parallel port, AGA, super-hires and ECS's other display modes (productivity, the border
-  blank). The mouse has no pointer on the screen (that needs sprites).
+  blank).
+- **The sprites** (`sprites.js`): their DMA slots ($17 + 4n, $19 + 4n), the first control
+  words fetched on line 25 and the HSTART that meets the window's first pixel ($80 for
+  DIWSTRT's $81: the HRM's own examples disagree) are AmigaEmu's choices, unchecked against a
+  real machine; sprites show only inside the display window (ECS's BRDRSPRT isn't there), and
+  the 1200's AGA sprites (wide, their own bank) aren't either.
 - **The font** in gb_DefaultFont is font8x8 (below), not Topaz.
 
 ---
