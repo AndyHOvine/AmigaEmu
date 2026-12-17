@@ -22,7 +22,9 @@
 // The functions done (and nothing else; see README):
 //   exec: Supervisor, Disable, Enable, Forbid, Permit, SuperState, UserState, AllocMem, FreeMem,
 //     AvailMem, FindTask, SetTaskPri, SetSignal, GetMsg, ReplyMsg, WaitPort, OldOpenLibrary,
-//     CloseLibrary, OpenLibrary, AllocVec and FreeVec (36+), CacheClearU, CacheClearE and
+//     CloseLibrary, OpenLibrary, FindResident (dos.library's, for a boot block), OpenDevice and
+//     CloseDevice (trackdisk.device), DoIO, SendIO and WaitIO (trackdisk's commands on the disk
+//     in DF0:, done at once), AllocVec and FreeVec (36+), CacheClearU, CacheClearE and
 //     CacheControl (37+)
 //   graphics: LoadView, WaitBlit, WaitTOF, OwnBlitter, DisownBlitter; GfxBase's gb_ActiView,
 //     gb_copinit, gb_LOFlist, gb_SHFlist, gb_DefaultFont (an 8 x 8 TextFont of characters 32-255),
@@ -36,6 +38,15 @@
 // real 68020 would push a format word: AmigaEmu's 68000 core doesn't). WaitTOF returns at the
 // next frame's start (even with interrupts off, which a real one would not survive); Delay waits
 // its ticks of 1/50 s; WaitPort waits for a message (none ever comes but WBStartup's).
+//
+// A disk boots (bootDisk) as Kickstart's strap boots it: its boot block read from DF0: into chip
+// RAM, "DOS" and its checksum checked, and its code called (user mode, ExecBase in a6, an
+// IOStdReq for trackdisk.device in a1). It gives back d0 0 and dos.library's initialisation in a0
+// (FindResident's Resident's rt_Init): then AmigaEmu's AmigaDOS starts, with the disk's files
+// (its OFS read, adf.js) as the program's drive, and runs the first command of
+// s/startup-sequence it finds on the disk (in its top folder or in C), with the rest of the line
+// as its arguments; what the program writes is written onto the disk as well. A boot block that
+// never gives back (a game's own loader, an intro) just runs.
 //
 // A program is loaded as LoadSeg loads it (its hunks each allocated with a size long and the
 // next segment's BPTR before it) and started as the Shell starts a command, or as Workbench
@@ -58,6 +69,7 @@
 // call hangs or crashes; AmigaEmu's own dos.library would answer it.
 
 import { FONT8 } from './font.js';
+import { readAdf, writeAdfFile, deleteAdfFile } from './adf.js';
 
 export const ROM_BASE = 0xf80000;
 export const ROM_SIZE = 0x80000;
@@ -80,7 +92,7 @@ const BOMBS = { 2: 'bus error', 3: 'address error', 4: 'illegal instruction', 5:
 
 // the functions' names, for messages
 const NAMES = {
-  exec: { 5: 'Supervisor', 20: 'Disable', 21: 'Enable', 22: 'Forbid', 23: 'Permit', 25: 'SuperState', 26: 'UserState', 33: 'AllocMem', 35: 'FreeMem', 36: 'AvailMem', 49: 'FindTask', 50: 'SetTaskPri', 51: 'SetSignal', 62: 'GetMsg', 63: 'ReplyMsg', 64: 'WaitPort', 68: 'OldOpenLibrary', 69: 'CloseLibrary', 92: 'OpenLibrary', 106: 'CacheClearU', 107: 'CacheClearE', 108: 'CacheControl', 114: 'AllocVec', 115: 'FreeVec' },
+  exec: { 5: 'Supervisor', 16: 'FindResident', 20: 'Disable', 21: 'Enable', 22: 'Forbid', 23: 'Permit', 25: 'SuperState', 26: 'UserState', 33: 'AllocMem', 35: 'FreeMem', 36: 'AvailMem', 49: 'FindTask', 50: 'SetTaskPri', 51: 'SetSignal', 62: 'GetMsg', 63: 'ReplyMsg', 64: 'WaitPort', 68: 'OldOpenLibrary', 69: 'CloseLibrary', 74: 'OpenDevice', 75: 'CloseDevice', 76: 'DoIO', 77: 'SendIO', 79: 'WaitIO', 92: 'OpenLibrary', 106: 'CacheClearU', 107: 'CacheClearE', 108: 'CacheControl', 114: 'AllocVec', 115: 'FreeVec' },
   graphics: { 37: 'LoadView', 38: 'WaitBlit', 45: 'WaitTOF', 76: 'OwnBlitter', 77: 'DisownBlitter' },
   dos: { 5: 'Open', 6: 'Close', 7: 'Read', 8: 'Write', 9: 'Input', 10: 'Output', 11: 'Seek', 12: 'DeleteFile', 14: 'Lock', 15: 'UnLock', 21: 'CurrentDir', 22: 'IoErr', 33: 'Delay' },
   intuition: { 64: 'RemakeDisplay', 65: 'RethinkDisplay' },
@@ -118,6 +130,7 @@ export class NoKickstart {
     this.wbReplied = false;
     this.vblanks = 0;
     this.motorOff = 0; // the frame the floppy's motor stops at (0: not running)
+    this.bootDrive = null; // the drive AmigaDOS booted from (its files are written onto its disk)
   }
 
   // ---------------------------------------------------------------- the ROM
@@ -129,6 +142,8 @@ export class NoKickstart {
     w(0x0000, 0x0000, 0x00f8, 0x0008); // (a reset with the ROM overlaid: the stack, then idle)
     sym.idle = at; w(0x4e72, 0x2000, 0x60fa); // stop #$2000; bra idle
     sym.exit = at; w(0x7101);
+    sym.bootret = at; w(0x7102);
+    sym.dosinit = at; w(0x7103);
     sym.level = at; for (let n = 1; n <= 7; n++) w(0x7110 + n, 0x4e73);
     sym.rte = at; w(0x4e73);
     sym.rts = at; w(0x4e75);
@@ -344,6 +359,16 @@ export class NoKickstart {
     this.wl(port + 16, pr);
     this.newList(port + 20, 5);
     this.wl(exec + 276, pr); // ThisTask
+    // trackdisk.device (its functions are DoIO's in JavaScript), dos.library's Resident (its
+    // initialisation AmigaEmu's AmigaDOS starting from a boot block)
+    this.trackdisk = this.sysAlloc(36);
+    this.wb(this.trackdisk + 8, 3); // NT_DEVICE
+    this.wl(this.trackdisk + 10, this.sysStr('trackdisk.device'));
+    this.dosResident = this.sysAlloc(26);
+    this.ww(this.dosResident, 0x4afc); // RTC_MATCHWORD
+    this.wl(this.dosResident + 2, this.dosResident);
+    this.wl(this.dosResident + 14, this.sysStr('dos.library'));
+    this.wl(this.dosResident + 22, this.addr('dosinit'));
     // the console
     this.console = this.newHandle({ name: '*', console: true });
     this.consoleIn = this.newHandle({ name: '*', console: true, input: true });
@@ -508,6 +533,82 @@ export class NoKickstart {
     return { hunks: seg.hunks };
   }
 
+  // ---------------------------------------------------------------- booting a disk
+  // DF0:'s boot block read and called as Kickstart's strap does: null, or why it can't boot
+  bootDisk() {
+    const m = this.m, cpu = m.cpu;
+    const adf = m.floppy.adf(0);
+    if (!adf) return 'there is no disk in DF0:';
+    const bb = adf.subarray(0, 1024);
+    if (bb[0] !== 0x44 || bb[1] !== 0x4f || bb[2] !== 0x53) return 'the disk has no boot block (no "DOS" at its start)';
+    let sum = 0;
+    for (let i = 0; i < 1024; i += 4) { if (i === 4) continue; sum += ((bb[i] << 24) | (bb[i + 1] << 16) | (bb[i + 2] << 8) | bb[i + 3]) >>> 0; if (sum > 0xffffffff) sum = (sum + 1) % 0x100000000; }
+    if ((~sum >>> 0) !== (((bb[4] << 24) | (bb[5] << 16) | (bb[6] << 8) | bb[7]) >>> 0)) return 'the boot block\'s checksum is wrong';
+    const buf = this.allocMem(1024, MEMF.CHIP | MEMF.PUBLIC);
+    m.writeBytes(buf, bb);
+    // trackdisk's IOStdReq, as it was after reading the boot block
+    const io = this.allocMem(56, MEMF.PUBLIC | MEMF.CLEAR);
+    this.wb(io + 8, 5); // NT_MESSAGE
+    this.wl(io + 20, this.trackdisk); // io_Device
+    this.ww(io + 28, 2); // io_Command CMD_READ
+    this.wl(io + 32, 1024); this.wl(io + 36, 1024); this.wl(io + 40, buf); // io_Actual, io_Length, io_Data
+    const STACK = 8192;
+    const stack = this.allocMem(STACK, MEMF.PUBLIC | MEMF.CLEAR);
+    const top = stack + STACK;
+    this.wl(this.process + 58, stack); this.wl(this.process + 62, top);
+    this.wl(top - 4, this.addr('bootret'));
+    cpu.d.fill(0); cpu.a.fill(0);
+    cpu.a[1] = io;
+    cpu.a[6] = this.libs.exec;
+    cpu.setSuper(1);
+    cpu.a[7] = this.ssp;
+    cpu.sr = 0x0000;
+    cpu.a[7] = top - 4;
+    cpu.stopped = false;
+    cpu.halted = false;
+    cpu.pc = buf + 12;
+    this.boot = { buf, io, stackTop: top };
+    m.floppy.drives[0].motor = true;
+    return null;
+  }
+
+  // the boot block's rts: d0 0 and an initialisation in a0 to call, else the boot failed
+  bootReturned() {
+    const m = this.m, cpu = m.cpu;
+    if (cpu.d[0] !== 0) { m.fail(`The boot block gave back ${cpu.d[0] | 0}: the disk didn't boot`); return 'jump'; }
+    const init = cpu.a[0] >>> 0;
+    cpu.a[7] = this.boot.stackTop - 4;
+    this.wl(cpu.a[7] >>> 0, this.addr('exit'));
+    cpu.jump(init);
+    return 'jump';
+  }
+
+  // dos.library's initialisation: AmigaDOS on the disk in DF0:, its startup-sequence's command
+  dosBoot() {
+    const m = this.m;
+    const adf = m.floppy.adf(0);
+    const disk = readAdf(adf);
+    m.files = new Map([...disk.files].map(([k, v]) => [k.toUpperCase(), v]));
+    this.bootDrive = 0;
+    m.floppy.drives[0].motor = false;
+    const seq = m.files.get('S/STARTUP-SEQUENCE');
+    if (!seq) { m.fail('The disk has no s/startup-sequence'); return 'jump'; }
+    const lines = new TextDecoder('latin1').decode(seq).split(/\r?\n/);
+    for (const raw of lines) {
+      const line = raw.replace(/;.*$/, '').trim();
+      if (!line) continue;
+      const [cmd, ...args] = line.split(/\s+/);
+      const name = this.fileName(cmd);
+      const bytes = m.files.get(name) ?? m.files.get('C/' + name);
+      if (!bytes) continue;
+      this.start(bytes, { name: name.split('/').pop(), args: args.join(' ') });
+      m.program = this.program;
+      return 'jump';
+    }
+    m.fail('The startup-sequence names no program on the disk');
+    return 'jump';
+  }
+
   // ---------------------------------------------------------------- the exit check
   takeSnapshot() {
     const m = this.m, a = m.agnus, cpu = m.cpu;
@@ -573,6 +674,8 @@ export class NoKickstart {
     switch (hi) {
       case 0x71:
         if (n === 0x01) return this.programExit();
+        if (n === 0x02) return this.bootReturned();
+        if (n === 0x03) return this.dosBoot();
         if (n > 0x10 && n <= 0x17) return this.interrupt(n - 0x10);
         return false;
       case 0x73: return this.crash(n);
@@ -757,6 +860,50 @@ export class NoKickstart {
     cpu.ssp = cpu.d[0] >>> 0;
   }
 
+  exec_FindResident(cpu) { cpu.d[0] = this.str(cpu.a[1] >>> 0) === 'dos.library' ? this.dosResident : 0; }
+
+  exec_OpenDevice(cpu) {
+    const io = cpu.a[1] >>> 0;
+    if (this.str(cpu.a[0] >>> 0) !== 'trackdisk.device' || (cpu.d[0] | 0) !== 0) { this.wb(io + 31, -1 & 0xff); cpu.d[0] = -1; return; }
+    this.wl(io + 20, this.trackdisk);
+    this.wl(io + 24, 0);
+    this.wb(io + 31, 0);
+    cpu.d[0] = 0;
+  }
+
+  exec_CloseDevice() {}
+
+  // trackdisk's commands on DF0:'s disk, done at once: CMD_READ, CMD_WRITE, TD_FORMAT (bytes at
+  // io_Offset), TD_MOTOR, CMD_UPDATE, CMD_CLEAR, TD_SEEK, TD_CHANGENUM, TD_CHANGESTATE,
+  // TD_PROTSTATUS, TD_GETNUMTRACKS
+  exec_DoIO(cpu) {
+    const io = cpu.a[1] >>> 0;
+    const m = this.m, d = m.floppy.drives[0];
+    const cmd = this.rw(io + 28), len = this.rl(io + 36), data = this.rl(io + 40), off = this.rl(io + 44);
+    let err = 0, actual = 0;
+    if (this.rl(io + 20) !== this.trackdisk) err = -1;
+    else if (cmd === 2 || cmd === 3 || cmd === 11) {
+      const adf = m.floppy.adf(0);
+      if (!adf) err = 29; // TDERR_DiskChanged
+      else if (off + len > adf.length || (off | len) & 511) err = 21; // TDERR_SeekError (near enough)
+      else if (cmd === 2) { m.writeBytes(data, adf.subarray(off, off + len)); actual = len; }
+      else if (d.writeProtected) err = 28; // TDERR_WriteProt
+      else { for (let i = 0; i < len; i++) adf[off + i] = this.rb(data + i); d.tracks = []; actual = len; }
+      d.motor = true;
+    } else if (cmd === 9) { actual = d.motor ? 1 : 0; d.motor = len !== 0; }
+    else if (cmd === 13) actual = 1;
+    else if (cmd === 14) actual = d.adf ? 0 : 1;
+    else if (cmd === 15) actual = d.writeProtected ? 1 : 0;
+    else if (cmd === 18) actual = 160;
+    else if (cmd !== 4 && cmd !== 5 && cmd !== 10) err = -3; // IOERR_NOCMD
+    this.wb(io + 31, err & 0xff);
+    this.wl(io + 32, actual);
+    cpu.d[0] = err;
+  }
+
+  exec_SendIO(cpu) { this.exec_DoIO(cpu); }
+  exec_WaitIO(cpu) { cpu.d[0] = (this.rb((cpu.a[1] >>> 0) + 31) << 24) >> 24; }
+
   exec_AllocMem(cpu) { cpu.d[0] = this.allocMem(cpu.d[0] >>> 0, cpu.d[1] >>> 0); }
   exec_FreeMem(cpu) { this.freeMem(cpu.a[1] >>> 0, cpu.d[0] >>> 0); }
   exec_AvailMem(cpu) { cpu.d[0] = this.availMem(cpu.d[1] >>> 0); }
@@ -888,7 +1035,18 @@ export class NoKickstart {
     if (!f.dirty) return;
     this.m.files.set(f.name, f.data.slice(0, f.size));
     f.dirty = false;
+    this.onDisk((adf) => writeAdfFile(adf, f.name, f.data.slice(0, f.size)), f);
     if (this.m.onFileWrite) this.m.onFileWrite(f.name);
+  }
+
+  // a change to the files made on the disk AmigaDOS booted from too (its tracks made again)
+  onDisk(change, f) {
+    if (this.bootDrive === null || !f.floppy) return;
+    const d = this.m.floppy.drives[this.bootDrive];
+    if (!d || !d.adf || d.writeProtected) return;
+    d.flush();
+    try { change(d.adf); } catch (e) { this.m.print(`\nAmigaEmu: ${e.message}\n`); }
+    d.tracks = [];
   }
 
   dos_Open(cpu) {
@@ -980,6 +1138,7 @@ export class NoKickstart {
     this.disk({ floppy: onFloppy(raw) });
     if (!this.m.files.has(n)) { this.setErr(ERR.OBJECT_NOT_FOUND); cpu.d[0] = 0; return; }
     this.m.files.delete(n);
+    this.onDisk((adf) => deleteAdfFile(adf, n), { floppy: onFloppy(raw) });
     if (this.m.onFileWrite) this.m.onFileWrite(n);
     cpu.d[0] = -1;
   }
@@ -1016,7 +1175,7 @@ export class NoKickstart {
     return {
       program: this.program, snapshot: this.snapshot, handles: [...this.handles].map(([k, f]) => [k, { ...f, data: f.data ? f.data.slice() : null }]),
       locks: [...this.locks], ioErr: this.ioErr, wait: this.wait, blitterOwned: this.blitterOwned, wbMsg: this.wbMsg, wbReplied: this.wbReplied,
-      vblanks: this.vblanks, motorOff: this.motorOff, mem: this.mem.map((p) => ({ ...p, free: p.free.map((b) => ({ ...b })) })), sysTop: this.sysTop, libs: { ...this.libs },
+      vblanks: this.vblanks, motorOff: this.motorOff, bootDrive: this.bootDrive, boot: this.boot, trackdisk: this.trackdisk, dosResident: this.dosResident, mem: this.mem.map((p) => ({ ...p, free: p.free.map((b) => ({ ...b })) })), sysTop: this.sysTop, libs: { ...this.libs },
       ssp: this.ssp, copinit: this.copinit, nullList: this.nullList, view: this.view, process: this.process, console: this.console, consoleIn: this.consoleIn,
     };
   }

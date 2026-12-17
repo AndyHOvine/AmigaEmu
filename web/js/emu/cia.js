@@ -35,6 +35,7 @@ export class Cia {
     this.portA = () => 0xff;
     this.portB = () => 0xff;
     this.onPortA = null; // (pra, ddra): the outputs changed
+    this.onPortB = null; // (pins): port B's outputs changed (the inputs' bits high)
     this.onSpMode = null; // (output, now): CRA bit 6 changed
     this.reset();
   }
@@ -186,9 +187,9 @@ export class Cia {
     const e = this.tick(now);
     switch (r & 15) {
       case 0: this.pra = v; if (this.onPortA) this.onPortA(this.pra, this.ddra); break;
-      case 1: this.prb = v; break;
+      case 1: this.prb = v; if (this.onPortB) this.onPortB(((this.prb & this.ddrb) | (~this.ddrb & 0xff)) & 0xff); break;
       case 2: this.ddra = v; if (this.onPortA) this.onPortA(this.pra, this.ddra); break;
-      case 3: this.ddrb = v; break;
+      case 3: this.ddrb = v; if (this.onPortB) this.onPortB(((this.prb & this.ddrb) | (~this.ddrb & 0xff)) & 0xff); break;
       case 4: this.ta.latch = (this.ta.latch & 0xff00) | v; break;
       case 5: this.latchHigh(this.ta, v, e, this.cra, () => { this.cra |= 1; }); break;
       case 6: this.tb.latch = (this.tb.latch & 0xff00) | v; break;

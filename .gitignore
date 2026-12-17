@@ -4,3 +4,7 @@ tools/test/downloads/
 tools/test/out/
 web/roms/*
 !web/roms/README.md
+!web/roms/aros-rom.bin
+!web/roms/aros-ext.bin
+!web/roms/AROS-LICENSE.txt
+!web/roms/AROS-ACKNOWLEDGEMENTS.txt

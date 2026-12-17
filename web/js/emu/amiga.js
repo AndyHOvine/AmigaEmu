@@ -3,7 +3,8 @@
 //
 // The machine needs no browser: tools and tests run it in Node. It ties the 68000 (cpu68k.js,
 // STEmu's) to the Amiga's memory and chips: Agnus with the copper (agnus.js) and the blitter
-// (blitter.js), the sprites (sprites.js), Denise (denise.js), the two 8520 CIAs (cia.js) and the keyboard (keyboard.js).
+// (blitter.js), the sprites (sprites.js), Denise (denise.js), the two 8520 CIAs (cia.js), the keyboard (keyboard.js)
+// and the floppy drives with Paula's disk DMA (floppy.js).
 // With no Kickstart (the default) AmigaEmu's own small ROM is at $F80000 and the system a
 // program calls is done in JavaScript (os.js); a program is loaded and started as AmigaDOS
 // would.
@@ -39,6 +40,7 @@ import { NoKickstart, ROM_BASE, MEMF } from './os.js';
 import { Blitter } from './blitter.js';
 import { Sprites } from './sprites.js';
 import { Paula } from './paula.js';
+import { Floppy } from './floppy.js';
 
 export const PAL_HZ = 7093790;
 export const CCK_HZ = PAL_HZ / 2;
@@ -56,18 +58,19 @@ export class Amiga {
   // model: 'a500', 'a600' or 'a1200'; chip, slow, fast: memory in KB (each the model's own when
   // left out: chip 256-2048 in powers of two, slow 0-1536 in steps of 256, fast 0-8192 in steps
   // of 64); kickstart: the version the system says it is (34, 37, 39, 40: the model's own when
-  // left out), or a Kickstart ROM image (Uint8Array, 256K or 512K: mapped and started, untried
-  // in this stage)
-  constructor({ model = 'a500', chip, slow, fast, kickstart } = {}) {
+  // left out), or a Kickstart ROM image (Uint8Array, 256K or 512K at $F80000, overlaid at 0 as
+  // the machine starts); ext: a 512K extended ROM at $E00000 (AROS's aros-ext.bin, beside its
+  // aros-rom.bin as the Kickstart)
+  constructor({ model = 'a500', chip, slow, fast, kickstart, ext } = {}) {
     this.files = new Map(); // the program's drive: upper-case name (with / between folders) to Uint8Array
     this.onConsole = null; // (text): what the program writes to Output()
     this.onExit = null; // (code)
     this.onFileWrite = null; // (name): a file was written or deleted
-    this.configure({ model, chip, slow, fast, kickstart });
+    this.configure({ model, chip, slow, fast, kickstart, ext });
   }
 
   // another model or memory, and switched on again (reset()); the files stay
-  configure({ model = this.model || 'a500', chip, slow, fast, kickstart } = {}) {
+  configure({ model = this.model || 'a500', chip, slow, fast, kickstart, ext } = {}) {
     if (!MODELS[model]) model = 'a500';
     const spec = MODELS[model];
     this.model = model;
@@ -82,6 +85,7 @@ export class Amiga {
     this.slowSize = Math.max(0, Math.min(1536, kb(slow, spec.slow) & ~255)) * 1024;
     this.fastSize = Math.max(0, Math.min(8192, kb(fast, spec.fast) & ~63)) * 1024;
     this.kickImage = kickstart instanceof Uint8Array ? kickstart : null;
+    this.extImage = this.kickImage && ext instanceof Uint8Array ? ext : null;
     this.kickVersion = typeof kickstart === 'number' ? kickstart : spec.kickstart;
     this.hz = spec.hz;
     this.k = spec.hz / CCK_HZ; // CPU clocks a colour clock
@@ -111,6 +115,11 @@ export class Amiga {
     this.blitter = new Blitter(this);
     this.sprites = new Sprites(this);
     this.paula = new Paula(this, this.audioRate || 48000);
+    // (the drives keep their disks through a change of model)
+    const drives = this.floppy ? this.floppy.drives : null;
+    this.floppy = new Floppy(this);
+    if (drives) this.floppy.drives = drives;
+    this.ciaB.onPortB = (pins) => this.floppy.portB(pins);
     this.os = new NoKickstart(this);
     this.cpu.native = (op) => this.os.native(op);
     this.cpu.iack = () => -1; // (the autovectors)
@@ -172,6 +181,7 @@ export class Amiga {
     this.agnus.cck = Math.floor(this.cpu.cycles / this.k);
     this.agnus.lineStart = this.agnus.cck;
     this.paula.reset();
+    this.floppy.reset();
     this.denise.startLine(0);
     this.ovl = 1;
     this.updateIpl();
@@ -193,7 +203,7 @@ export class Amiga {
     const now = this.cpu.cycles;
     const a = this.ciaA, b = this.ciaB;
     a.write(2, 0x03, now); a.write(0, 0x00, now); a.write(13, 0x88, now);
-    b.write(2, 0xc0, now); b.write(0, 0xc0, now); b.write(3, 0xff, now); b.write(1, 0xff, now);
+    b.write(2, 0xc0, now); b.write(0, 0xc0, now); b.write(1, 0xff, now); b.write(3, 0xff, now);
   }
 
   // ---------------------------------------------------------------- programs
@@ -211,6 +221,28 @@ export class Amiga {
 
   // (STEmu's name for it)
   loadExe(bytes, opts) { return this.loadHunk(bytes, opts); }
+
+  // ---------------------------------------------------------------- disks
+  // an .adf (880K) into a drive (DF0: unless drive says 1-3, which connects that drive)
+  insertDisk(adf, { drive = 0, writeProtected = false } = {}) {
+    this.floppy.insert(adf instanceof Uint8Array ? adf : new Uint8Array(adf), { drive, writeProtected });
+  }
+
+  // the machine switched on with a disk in DF0: (adf, or the one in it) to boot as an Amiga does:
+  // with a Kickstart ROM, the ROM boots it; else AmigaEmu's own strap runs its boot block and
+  // AmigaEmu's AmigaDOS its startup-sequence (os.js). Throws if it can't boot
+  bootDisk(adf = null, { writeProtected = false } = {}) {
+    if (adf) this.insertDisk(adf, { writeProtected });
+    this.reset();
+    if (this.kickImage) return;
+    const why = this.os.bootDisk();
+    if (why) throw new Error(`The disk doesn't boot: ${why}`);
+  }
+
+  ejectDisk(drive = 0) { this.floppy.eject(drive); }
+
+  // the disk in a drive as it is now (what was written to it read back into the .adf), or null
+  diskImage(drive = 0) { return this.floppy.adf(drive); }
 
   // ---------------------------------------------------------------- the chip bus
   // the CPU's access waits for its slot; chipDone() after it
@@ -315,6 +347,7 @@ export class Amiga {
     if (this.kickImage) {
       const n = this.kickImage.length;
       if (a < 0x80000 || a >= 0xf80000) return this.kickImage[a & (n - 1)];
+      if (this.extImage && a >= 0xe00000 && a < 0xe00000 + this.extImage.length) return this.extImage[a - 0xe00000];
       return 0;
     }
     const r = this.os.romAt(a < 0x80000 ? a + ROM_BASE : a);
@@ -339,11 +372,11 @@ export class Amiga {
   }
 
   // CIA-A's port A: /FIR1 (bit 7, port 1's fire), /FIR0 (bit 6, port 0's: the left mouse
-  // button), the disk's lines (no drive: high), LED and OVL
+  // button), the drives' /RDY, /TK0, /WPRO and /CHNG (bits 5-2, floppy.js), LED and OVL
   ciaAInputs() {
     const fire0 = this.joyOn[0] ? this.joyBits[0] & JOY.FIRE1 : this.mouseButtons & 1;
     const fire1 = this.joyBits[1] & JOY.FIRE1;
-    return (fire1 ? 0 : 0x80) | (fire0 ? 0 : 0x40) | 0x3f;
+    return (fire1 ? 0 : 0x80) | (fire0 ? 0 : 0x40) | this.floppy.inputs() | 0x03;
   }
 
   // ---------------------------------------------------------------- the custom registers
@@ -358,6 +391,7 @@ export class Amiga {
       case 0x010: return ag.adkcon;
       case 0x016: return this.potgor();
       case 0x018: return 0x3000; // SERDATR: the transmitter empty
+      case 0x01a: return this.floppy.dskbytr();
       case 0x01c: return ag.intena;
       case 0x01e: return ag.intreq;
       case 0x00e: return this.sprites.readClx();
@@ -376,6 +410,7 @@ export class Amiga {
     const ag = this.agnus, de = this.denise, h = ag.hpos;
     this.custom[reg >> 1] = v;
     if (reg >= 0x180 && reg < 0x1c0) { de.write(reg, v, h); return; }
+    if (reg === 0x020 || reg === 0x022 || reg === 0x024 || reg === 0x07e) { this.floppy.write(reg, v); return; }
     if (reg >= 0x0e0 && reg < (this.aga ? 0x100 : 0x0f8)) {
       const p = ((reg - 0x0e0) >> 2) + 1;
       if (reg & 2) ag.bplpt[p] = (ag.bplpt[p] & 0x1f0000) | (v & 0xfffe);
@@ -587,6 +622,7 @@ export class Amiga {
   customPeek(reg) {
     if (reg === 0x088 || reg === 0x08a) return 0;
     if (reg === 0x00e) return this.sprites.peekClx();
+    if (reg === 0x01a) return this.floppy.dskbytr(true);
     if (reg === 0x002 || reg === 0x004 || reg === 0x006 || reg === 0x00a || reg === 0x00c || reg === 0x010 || reg === 0x016 || reg === 0x018 || reg === 0x01c || reg === 0x01e || reg === 0x07c) return this.customRead(reg);
     return this.custom[reg >> 1];
   }
@@ -688,7 +724,7 @@ export class Amiga {
       model: this.model, chipSize: this.chipSize, slowSize: this.slowSize, fastSize: this.fastSize, kickVersion: this.kickVersion,
       cpu: this.cpu.saveState(), chip: this.chip.slice(), slow: this.slow.slice(), fast: this.fast.slice(),
       agnus: this.agnus.saveState(), denise: this.denise.saveState(), ciaA: this.ciaA.saveState(), ciaB: this.ciaB.saveState(),
-      keyboard: this.keyboard.saveState(), blitter: this.blitter.saveState(), os: this.os.saveState(), sprites: this.sprites.saveState(), paula: this.paula.saveState(),
+      keyboard: this.keyboard.saveState(), blitter: this.blitter.saveState(), os: this.os.saveState(), sprites: this.sprites.saveState(), paula: this.paula.saveState(), floppy: this.floppy.saveState(),
       files: [...this.files].map(([k, v]) => [k, v.slice()]),
       regs: {
         ovl: this.ovl, joyX: this.joyX.slice(), joyY: this.joyY.slice(), joyBits: this.joyBits.slice(), joyOn: this.joyOn.slice(),
@@ -713,6 +749,7 @@ export class Amiga {
     if (s.blitter) this.blitter.loadState(s.blitter);
     this.sprites.loadState(s.sprites);
     if (s.paula) this.paula.loadState(s.paula);
+    if (s.floppy) this.floppy.loadState(s.floppy);
     this.os.loadState(s.os);
     this.files = new Map(s.files.map(([k, v]) => [k, v.slice()]));
     const { custom, ...rest } = s.regs;

@@ -71,10 +71,25 @@ This is the first stage. What is there:
   (captured or following the pointer), touch controls on phones (a d-pad and a fire button).
 - Save states: four save and load slots per game, kept in the player's browser.
 - Programs and ZIP files dropped onto the page.
+- The floppy drives (DF0:, and DF1:-DF3: when asked for): their lines on the CIAs (select,
+  motor, step, side, cylinder 0, write protect, disk change, ready and the drive's ID, the
+  index hole on CIA-B's FLAG once a turn), and Paula's disk DMA (DSKPT, DSKLEN written twice,
+  DSKSYNC and WORDSYNC, DSKBYTR, the DSKBLK and DSKSYN interrupts), reading and writing MFM
+  tracks as the disk turns at 300 revolutions a minute: near enough to the hardware that
+  Kickstart's trackdisk.device and a game's own track loader both work.
+- `.adf` disk images (880K, AmigaDOS's original file system): made into MFM tracks as
+  AmigaDOS writes them, and what is written read back into the image (`adf.js` also makes,
+  reads and changes OFS disks).
+- A disk booted as an Amiga boots it: with no Kickstart, AmigaEmu's own strap runs its boot
+  block and its own AmigaDOS the startup-sequence's program (the disk's files the program's
+  drive, what it writes written onto the disk); with **AROS's free Kickstart replacement**
+  (included in `web/roms`, unchanged, under the AROS Public License: `THIRD-PARTY-NOTICES.md`)
+  the ROM boots it all by itself: the AROS screen, trackdisk reading the boot block,
+  AmigaDOS and the Shell running the startup-sequence, on the A500, A600 and A1200.
 
-Not yet there (later stages): the floppy drive and disk
-images, Kickstart ROMs (AROS's or Commodore's), an FPU (the A1200's 68EC020 has none).
-Section 7 says what is approximate.
+Not yet there: Commodore's Kickstarts are not included (your own can be used), an FPU (the
+A1200's 68EC020 has none), autoconfig (fast RAM isn't seen by a Kickstart). Section 7 says
+what is approximate.
 
 ---
 
@@ -364,7 +379,32 @@ m.pixelHires(x, y);       // a hires pixel of the standard 640-wide window
 m.pixelShres(x, y);       // the A1200: a super-hires pixel of the standard 1280-wide window
 m.denise.colourOf(n);     // colour register n's colour now (0xAABBGGRR): 0-31, or 0-255 on the A1200
 m.screenshot();           // { width, height, rgba: Uint8Array }
-m.saveState(); m.loadState(state);   // plain objects with typed arrays
+m.saveState(); m.loadState(state);   // plain objects with typed arrays (the disks in them too)
+m.insertDisk(adf, { drive: 0, writeProtected: false });   // an .adf (901,120 bytes) into DF0: (1-3 connect that drive)
+m.ejectDisk(0);
+m.diskImage(0);           // the disk as it is now: what was written read back into the .adf (null if none)
+m.bootDisk(adf);          // switched on with the disk in DF0: to boot (adf: or the one in it); throws if it can't
+m.floppy;                 // the drives (m.floppy.drives[n]: cyl, motor, sel, adf) and the disk DMA
+```
+
+**Booting with AROS** (or your own Kickstart):
+
+```js
+const kickstart = new Uint8Array(fs.readFileSync('web/roms/aros-rom.bin'));
+const ext = new Uint8Array(fs.readFileSync('web/roms/aros-ext.bin'));   // AROS's second ROM, at $E00000
+const m = new Amiga({ model: 'a1200', kickstart, ext });
+m.bootDisk(adf);          // the ROM does the rest: about 7 seconds of the Amiga's time to the startup-sequence on an A500
+```
+
+**Disk images** (`web/js/emu/adf.js`, no browser needed):
+
+```js
+import { makeAdf, readAdf, writeAdfFile, deleteAdfFile, makeBootBlock, bootChecksum } from './web/js/emu/adf.js';
+const { adf, placed } = makeAdf({ files: { Game: exe, 's/startup-sequence': text, 'data/LEVEL1': bytes },
+  label: 'My Game', boot: null,     // null: AmigaDOS's boot block; a Uint8Array of code or of 1024 bytes; false: none
+  date: new Date(), reserve: [2, 40] });   // blocks kept out of the file system (a track loader's)
+const d = readAdf(adf);   // { label, bootable, dos, files: Map, folders, free, problems }
+writeAdfFile(adf, 'SAVE.DAT', bytes); deleteAdfFile(adf, 'OLD');   // changed in place, as AmigaDOS would
 ```
 
 `m.time` is the machine's time in seconds and `m.frames` the frames since it was switched on.
@@ -392,7 +432,7 @@ function is one instruction calling into JavaScript and an RTS. These functions 
 
 | Library | Functions |
 | --- | --- |
-| exec | Supervisor, Disable, Enable, Forbid, Permit, SuperState, UserState, AllocMem, FreeMem, AvailMem, FindTask, SetTaskPri, SetSignal, GetMsg, ReplyMsg, WaitPort, OldOpenLibrary, OpenLibrary, CloseLibrary; AllocVec and FreeVec (version 36 and later); CacheClearU, CacheClearE and CacheControl (37 and later) |
+| exec | Supervisor, Disable, Enable, Forbid, Permit, SuperState, UserState, AllocMem, FreeMem, AvailMem, FindTask, SetTaskPri, SetSignal, GetMsg, ReplyMsg, WaitPort, OldOpenLibrary, OpenLibrary, CloseLibrary, FindResident (dos.library's), OpenDevice and CloseDevice (trackdisk.device), DoIO, SendIO and WaitIO (trackdisk's commands); AllocVec and FreeVec (version 36 and later); CacheClearU, CacheClearE and CacheControl (37 and later) |
 | graphics | LoadView, WaitBlit, WaitTOF, OwnBlitter, DisownBlitter; GfxBase's gb_ActiView, gb_copinit, gb_LOFlist, gb_SHFlist, gb_DefaultFont (an 8 x 8 font), gb_DisplayFlags (PAL), gb_ChipRevBits0 |
 | dos | Open (old, new, read-write), Close, Read, Write, Input, Output, Seek, DeleteFile, Lock, UnLock, CurrentDir, IoErr, Delay |
 | intuition | RemakeDisplay, RethinkDisplay (the system's view loaded again) |
@@ -434,6 +474,19 @@ newer than the model's), and 0 for a newer version or any other library.
 - **Memory**: AllocMem gives fast RAM first, then slow, then chip (MEMF_CHIP for chip only,
   MEMF_FAST for fast only, MEMF_CLEAR, MEMF_LARGEST and MEMF_TOTAL for AvailMem). The system's
   own structures are in chip RAM below $C000.
+- **Booting a disk** (`m.bootDisk`): the boot block (blocks 0 and 1 of DF0:'s disk) is read
+  into chip RAM, its "DOS" and checksum checked, and its code called as Kickstart's strap calls
+  it: in user mode, ExecBase in A6, trackdisk's IOStdReq (as it was after reading the boot
+  block) in A1. A boot block that gives back D0 = 0 and dos.library's initialisation in A0
+  (from FindResident, as AmigaDOS's own boot block does) starts AmigaEmu's AmigaDOS: the disk's
+  files (its OFS) become the program's drive, and the first line of `s/startup-sequence` that
+  names a program on the disk (in its top folder or in C) starts it, with the rest of the line
+  as its arguments; other lines are passed over. What the program writes or deletes on the
+  floppy is done on the disk too (`m.diskImage()`). A boot block that never gives back (an
+  intro, a game's own track loader) just runs; DoIO on trackdisk does CMD_READ, CMD_WRITE,
+  TD_FORMAT, TD_MOTOR, CMD_UPDATE, CMD_CLEAR, TD_SEEK, TD_CHANGENUM, TD_CHANGESTATE,
+  TD_PROTSTATUS and TD_GETNUMTRACKS at once on DF0:'s disk, and a loader that drives the
+  hardware itself gets the real drive and disk DMA.
 - **The exit check**: when the program returns, its stack pointer must be where it started,
   the CPU in user mode, and DMACON, INTENA, ADKCON, the VBR, the level 1-6 vectors (through
   the VBR), COP1LC (gb_copinit's list, the copper running), the CIAs' control registers and
@@ -491,7 +544,12 @@ WaitBlit and the BLIT interrupt from a program, a save state part way through),
 `tools/test/paula.mjs` (the sound: each channel's slot, periods, lengths, the block's restart
 and interrupt, LEN 1, periods too short for the DMA, DMA off part way, manual mode, attach
 volume and period, left and right, pitch, volume, the LED filter, level 4 from a program, a
-save state part way through), `tools/test/cpu020.mjs` (the A1200's 68EC020 with small
+save state part way through), `tools/test/floppy.mjs` (the disks: .adf images made, read back
+and changed in place, the boot block's checksum, MFM tracks and their sectors, the drives'
+lines on the CIAs and the index, disk DMA reads with and without WORDSYNC and a write read back
+into the image, a save state with a disk; disks booted by AmigaEmu's own strap and AmigaDOS and
+by AROS on the A500, A600 and A1200, a program's file found on the disk afterwards; `--quick`
+leaves AROS out), `tools/test/cpu020.mjs` (the A1200's 68EC020 with small
 68020 programs: each instruction group's results and flags, the addressing modes, the
 exception frames and RTE's formats, the control registers, the cache's stale code, freeze and
 entry clear, the times, the A500 keeping the 68000, an address error's frame, a save state) and
@@ -513,6 +571,7 @@ run without it.
 | `aga.mjs` | 38 of 38 |
 | `paula.mjs` | 27 of 27 |
 | `cpu020.mjs` | 139 of 139 |
+| `floppy.mjs` | 50 of 50 |
 | SingleStepTests 68000 (124 files) | 996 321 of 1 000 060 (99.63%), as STEmu |
 
 The CPU's failures are STEmu's known ones (ASR's X and C flags, two `ASL.b` tests and one
@@ -589,12 +648,25 @@ times with the CPU stopped.
   (taken as straight lines).
 - **Fast RAM** at $200000 can be added to every model (in this stage, as a Zorro II board
   would be); a real A1200 has its own fast RAM elsewhere, on a trapdoor card.
-- **No Kickstart**: Commodore's and AROS's ROMs aren't used yet; only the functions in
-  section 4's table are there. A Kickstart image given to `new Amiga({ kickstart })` is
-  mapped (with the overlay at 0) but untried.
-- **Not there yet**: Paula's serial port, the disk drives, the real-time clock, the
-  parallel port, ECS's other display modes on the A600 (super-hires, productivity, the border
-  blank).
+- **No Kickstart** (the default): only the functions in section 4's table are there. **With a
+  Kickstart** (`new Amiga({ kickstart, ext })`): AROS's (included) boots disks on the three
+  models; Commodore's are untried (none here). Not there for a Kickstart: autoconfig (so fast
+  RAM isn't found), Gayle's IDE and PCMCIA (the A600 and A1200 read nothing there), the
+  real-time clock, the serial and parallel ports.
+- **The floppy drives** (`floppy.js`): the disk turns at exactly 300 revolutions a minute (a
+  word every 113.5 colour clocks, 6,250 words a track; real drives vary a little), every
+  drive's disk at the same place in its turn; the words reach chip RAM once a line (at colour
+  clock $09) and whenever a disk register is used, so a word can land up to a line late, and
+  the DMA takes no slots from anyone (its slots are odd ones). A sync word is only found on a
+  word boundary (tracks made from an .adf are all on word boundaries; a track written at an odd
+  bit offset by a protection scheme can't be made). A write lands as the words are written
+  (no write precompensation, no gap at the index), and the image is read back sector by
+  sector: a sector is kept only with both checksums right. /RDY is low as soon as the motor is
+  on (a real drive takes about half a second), and a drive with its motor off gives the 3.5"
+  double density drive's ID (all ones). Only double density disks (880K .adf); no .dms or
+  .ipf, no high density, no 5.25" drives.
+- **Not there yet**: Paula's serial port, the real-time clock, the parallel port, ECS's other
+  display modes on the A600 (super-hires, productivity, the border blank).
 - **The sprites** (`sprites.js`): their DMA slots ($17 + 4n, $19 + 4n), the first control
   words fetched on line 25 and the HSTART that meets the window's first pixel ($80 for
   DIWSTRT's $81: the HRM's own examples disagree) are AmigaEmu's choices, unchecked against a
@@ -610,10 +682,17 @@ times with the CPU stopped.
   version. See `LICENSE`.
 - The 68000 comes from STEmu (by HEWCO). The machine, its chips and its system were written for
   AmigaEmu from the Amiga Hardware Reference Manual's description; no Commodore or AROS code is
-  included or needed. The page, toolbar and save states come from STEmu (and PCEmu, GBEmu,
-  ZXEmu and AmsEmu before it), by HEWCO. The CRT filter (`web/js/host/crtfilter.js`) is the one
+  part of AmigaEmu's own (AROS's ROM is beside it as data, below). The page, toolbar and save states come from STEmu (and PCEmu, GBEmu,
+  ZXEmu and AmsEmu before it), by HEWCO. The floppy drives, the MFM tracks and the OFS
+  (`floppy.js`, `adf.js`) were written for AmigaEmu from the Hardware Reference Manual's and
+  the ROM Kernel Reference Manual's descriptions. The CRT filter (`web/js/host/crtfilter.js`) is the one
   the other emulators share, a port of Viccy H20's, by HEWCO.
 - The text font is mostly font8x8 by Daniel Hepper, which its author released into the public
   domain; `web/js/emu/font.js` gives its source and credits.
+- **AROS's Kickstart replacement** (`web/roms/aros-rom.bin`, `aros-ext.bin`) is included,
+  unchanged, under the AROS Public License 1.1 (its text in `web/roms/AROS-LICENSE.txt`). Its
+  source is available from the AROS project, https://github.com/aros-development-team/AROS
+  (this build is the nightly of 14 December 2026, commit ac8f8469ba). AmigaEmu loads it as data
+  and doesn't change it; `THIRD-PARTY-NOTICES.md` gives the build, its checksums and the terms.
 - The SingleStepTests 68000 suite is not included; `tools/test/README.md` says where it comes
   from and under which licence (MIT).

@@ -166,6 +166,8 @@ export class Agnus {
   slot(cpu) {
     const h = this.hpos;
     let used = (h & 1) === 1 && h <= 7; // refresh
+    // the disk's words (floppy.js), brought up to date once a line in its first slot
+    if (h === 9 && this.m.floppy) this.m.floppy.sync(this.cck);
     // audio (paula.js): a channel's word in its slot ($0F, $11, $13, $15) when it has asked
     if (h >= 0x0f && h <= 0x15 && (h & 1) && this.m.paula && this.m.paula.dmaSlot((h - 0x0f) >> 1, this.cck)) used = true;
     // bit planes
