@@ -481,7 +481,10 @@ newer than the model's), and 0 for a newer version or any other library.
   (from FindResident, as AmigaDOS's own boot block does) starts AmigaEmu's AmigaDOS: the disk's
   files (its OFS) become the program's drive, and the first line of `s/startup-sequence` that
   names a program on the disk (in its top folder or in C) starts it, with the rest of the line
-  as its arguments; other lines are passed over. What the program writes or deletes on the
+  as its arguments; other lines are passed over (a disk with no startup-sequence ends the run
+  there, with exit code 0: AmigaDOS's shell would wait for a command). Before AmigaDOS starts,
+  what the boot block's own program (an intro, a track loader's game) didn't give back is in
+  `m.bootCheck`, as the exit check below says it (null: all of it). What the program writes or deletes on the
   floppy is done on the disk too (`m.diskImage()`). A boot block that never gives back (an
   intro, a game's own track loader) just runs; DoIO on trackdisk does CMD_READ, CMD_WRITE,
   TD_FORMAT, TD_MOTOR, CMD_UPDATE, CMD_CLEAR, TD_SEEK, TD_CHANGENUM, TD_CHANGESTATE,
@@ -571,7 +574,7 @@ run without it.
 | `aga.mjs` | 38 of 38 |
 | `paula.mjs` | 27 of 27 |
 | `cpu020.mjs` | 139 of 139 |
-| `floppy.mjs` | 50 of 50 |
+| `floppy.mjs` | 51 of 51 |
 | SingleStepTests 68000 (124 files) | 996 321 of 1 000 060 (99.63%), as STEmu |
 
 The CPU's failures are STEmu's known ones (ASR's X and C flags, two `ASL.b` tests and one
