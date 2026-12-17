@@ -143,6 +143,7 @@ export class Amiga {
     this.exited = false;
     this.exitCode = 0;
     this.exitCheck = null;
+    this.bootCheck = null; // (a booted disk: what its boot block's program didn't give back, os.js dosBoot)
     this.error = null;
     this.errorPc = null;
     this.console = '';
@@ -729,7 +730,7 @@ export class Amiga {
       regs: {
         ovl: this.ovl, joyX: this.joyX.slice(), joyY: this.joyY.slice(), joyBits: this.joyBits.slice(), joyOn: this.joyOn.slice(),
         mouseButtons: this.mouseButtons, potgo: this.potgo, custom: Array.from(this.custom),
-        exited: this.exited, exitCode: this.exitCode, exitCheck: this.exitCheck, error: this.error, errorPc: this.errorPc,
+        exited: this.exited, exitCode: this.exitCode, exitCheck: this.exitCheck, bootCheck: this.bootCheck, error: this.error, errorPc: this.errorPc,
       },
     };
   }

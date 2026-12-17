@@ -219,6 +219,13 @@ for (const model of ['a500', 'a600', 'a1200']) {
   check(`${model}: its file written onto the disk`, same(r.files.get('RESULT.BIN'), [0x12, 0x34, 0x56, 0x78]) && r.problems.length === 0 && same(m.files.get('RESULT.BIN'), [0x12, 0x34, 0x56, 0x78]));
 }
 {
+  // a disk with no startup-sequence: AmigaEmu ends where AmigaDOS's shell would wait
+  const m = new Amiga();
+  m.bootDisk(makeAdf({ files: { Readme: bytes(10, (i) => i) } }).adf);
+  for (let f = 0; f < 20 && !m.exited; f++) m.runFrame();
+  check('a disk with no startup-sequence: ends (0), the boot check clean', m.exited && m.exitCode === 0 && !m.error && m.bootCheck === null && /no s\/startup-sequence/.test(m.console), `${m.error} ${m.bootCheck}`);
+}
+{
   const m = new Amiga();
   let why = '';
   try { m.bootDisk(makeAdf({ boot: false }).adf); } catch (e) { why = e.message; }

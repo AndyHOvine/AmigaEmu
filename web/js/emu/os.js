@@ -569,6 +569,10 @@ export class NoKickstart {
     cpu.pc = buf + 12;
     this.boot = { buf, io, stackTop: top };
     m.floppy.drives[0].motor = true;
+    // (what a boot block's own program must give back before AmigaDOS starts: dosBoot checks)
+    this.program = null;
+    this.snapshot = this.takeSnapshot();
+    m.bootCheck = null;
     return null;
   }
 
@@ -586,13 +590,17 @@ export class NoKickstart {
   // dos.library's initialisation: AmigaDOS on the disk in DF0:, its startup-sequence's command
   dosBoot() {
     const m = this.m;
+    // the boot block's program (a boot block game, a track loader's) gave the machine back as it
+    // found it: the same exit check as a program's, in m.bootCheck (null when all is back)
+    m.bootCheck = this.checkExit();
     const adf = m.floppy.adf(0);
     const disk = readAdf(adf);
     m.files = new Map([...disk.files].map(([k, v]) => [k.toUpperCase(), v]));
     this.bootDrive = 0;
     m.floppy.drives[0].motor = false;
     const seq = m.files.get('S/STARTUP-SEQUENCE');
-    if (!seq) { m.fail('The disk has no s/startup-sequence'); return 'jump'; }
+    // (no startup-sequence: AmigaDOS's shell would wait for commands, so AmigaEmu ends there)
+    if (!seq) { m.print('AmigaDOS: the disk has no s/startup-sequence\n'); m.exitCheck = m.bootCheck; this.park(); m.exit(0); return 'jump'; }
     const lines = new TextDecoder('latin1').decode(seq).split(/\r?\n/);
     for (const raw of lines) {
       const line = raw.replace(/;.*$/, '').trim();
